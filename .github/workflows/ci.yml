@@ -14,21 +14,56 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install dependencies
-        run: pacman -Syu --noconfirm --needed git jq python shellcheck
+        run: pacman -Syu --noconfirm --needed git inotify-tools jq lua python qt6-declarative shellcheck
 
       - uses: actions/checkout@v7
 
-      - name: Check manifest
+      - name: Check manifest and changelog
         run: |
           jq -e '.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' manifest.json
           for file in $(jq -r '.entryPoints[]' manifest.json); do
             test -f "$file" || { echo "Missing entry point: $file"; exit 1; }
           done
+          python -c '
+          import json, re
+          with open("manifest.json", encoding="utf-8") as f:
+              version = json.load(f)["version"]
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              match = re.search(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\]", f.read(), re.M)
+          assert match, "No version heading found in CHANGELOG.md"
+          assert match.group(1) == version, f"manifest.json ({version}) != CHANGELOG.md ({match.group(1)})"
+          '
 
-      - name: Check shell scripts
+      - name: Check action templates
+        run: |
+          python -c '
+          import glob, tomllib
+          for path in sorted(glob.glob("actions/*.toml")):
+              with open(path, encoding="utf-8") as f:
+                  text = f.read()
+              rendered = text.replace("@TOOL@", "claude").replace("@MODEL@", "sonnet").replace("@BINARY@", "/usr/bin/claude")
+              parsed = tomllib.loads(rendered)
+              assert "process" in parsed and "actions" in parsed["process"], f"Missing [process.actions.*] in {path}"
+          '
+
+      - name: Check shell and Lua scripts
         run: |
           for file in bin/* install uninstall lib/*.sh; do bash -n "$file"; done
           shellcheck -x bin/* install uninstall lib/*.sh
+          luac -p shortcuts.lua
+
+      - name: Check QML syntax
+        run: |
+          /usr/lib/qt6/bin/qmllint --bare \
+            --import disable \
+            --unqualified disable \
+            --unresolved-type disable \
+            --required disable \
+            --missing-property disable \
+            --missing-type disable \
+            --block-scope-var-declaration disable \
+            --confusing-expression-statement disable \
+            Widget.qml Popup.qml Pill.qml
 
       - name: Run tests
         run: python -m unittest discover -s tests -v
