@@ -139,9 +139,11 @@ Panel {
   }
 
   function setApp(appClass, action, screenshot) {
-    var command = ["ostt-dictate", "map", appClass]
+    // Pass the app class over stdin so it never appears in /proc/<pid>/cmdline.
+    var command = ["ostt-dictate", "map", "--stdin"]
     if (action !== "") command.push(action)
     if (action !== "" && screenshot) command.push("--screenshot")
+    mapProc.pendingInput = appClass
     mapProc.command = command
     mapProc.running = true
   }
@@ -194,6 +196,7 @@ Panel {
 
   function togglePauseMedia() {
     if (root.changing) return
+    mapProc.pendingInput = ""
     mapProc.command = ["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"]
     mapProc.running = true
   }
@@ -316,6 +319,14 @@ Panel {
 
   Process {
     id: mapProc
+    property string pendingInput: ""
+    stdinEnabled: true
+    onStarted: {
+      if (pendingInput !== "") {
+        write(pendingInput + "\n")
+        pendingInput = ""
+      }
+    }
     stderr: StdioCollector { id: mapErr; waitForEnd: true }
     onExited: function(exitCode) {
       root.mapError = exitCode === 0 ? "" : String(mapErr.text || strings.t("apps.saveFailed")).trim()

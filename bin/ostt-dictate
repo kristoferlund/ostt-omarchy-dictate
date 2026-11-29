@@ -14,7 +14,7 @@
 #   ostt-dictate apps     JSON: processing actions, the apps on visible
 #                         workspaces or in the config with their settings,
 #                         and pauseMedia
-#   ostt-dictate map <class> [<action> [--screenshot]]
+#   ostt-dictate map (<class>|-|--stdin) [<action> [--screenshot]]
 #                         set an app's action; no action clears it
 #   ostt-dictate pause-media [on|off]
 #                         whether recording pauses media players; on unless
@@ -41,12 +41,12 @@ source "$lib/ostt-error.sh"
 
 # Reads and edits dictate.toml; see lib/dictate_config.py.
 config_tool() {
-  timeout 3 python3 "$lib/dictate_config.py" "$@"
+  timeout -k 1 3 python3 "$lib/dictate_config.py" "$@"
 }
 
 notify() {
   # A hung notification daemon must not hold up dictation.
-  timeout 2 notify-send -a OSTT -i audio-input-microphone "$1" "$2" 2>/dev/null || true
+  timeout -k 1 2 notify-send -a OSTT -i audio-input-microphone -- "$1" "$2" 2>/dev/null || true
 }
 
 # notify-send gets its text as arguments, which other users on the computer
@@ -62,14 +62,24 @@ fail() {
   exit 1
 }
 
+start_fail() {
+  printf '%s\n' "$1" >"$error_file"
+  fail "$1"
+}
+
 # The recording and screenshot are kept here, so it must be this user's alone.
 # Without XDG_RUNTIME_DIR it is in /tmp, where another user could have made
 # the parent first, and could swap the directory for one they can read.
 mkdir -p "$dir" 2>/dev/null
-for private in "${dir%/*}" "$dir"; do
-  [[ -d $private && ! -L $private && -O $private ]] ||
-    fail "$private is not a directory of your own, so dictation does not keep recordings there."
-done
+if [[ -z ${XDG_RUNTIME_DIR:-} ]]; then
+  [[ -d ${dir%/*} && ! -L ${dir%/*} && -O ${dir%/*} ]] ||
+    fail "${dir%/*} is not a directory of your own, so dictation does not keep recordings there."
+else
+  [[ -d ${dir%/*} && -O ${dir%/*} ]] ||
+    fail "${dir%/*} is not a directory of your own, so dictation does not keep recordings there."
+fi
+[[ -d $dir && ! -L $dir && -O $dir ]] ||
+  fail "$dir is not a directory of your own, so dictation does not keep recordings there."
 chmod 700 "$dir" || fail "Could not make $dir private."
 
 # True while the process in the pid file is alive and still the one we started.
@@ -137,8 +147,9 @@ resume_media() {
 # release waits for it.
 pick_action() {
   [[ -f $config ]] || return 0
-  local win class app action actions found
-  win=$(timeout 2 hyprctl activewindow -j 2>/dev/null) || return 0
+  local win addr class app action actions found
+  win=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || return 0
+  addr=$(jq -r '.address // empty' <<<"$win" 2>/dev/null)
   class=$(jq -r '.class // empty' <<<"$win" 2>/dev/null)
   [[ $class ]] || return 0
   # The app goes on stdin: in arguments, other users could see what you use.
@@ -148,7 +159,7 @@ pick_action() {
   fi
   action=$(jq -r '.action // empty' <<<"$app")
   [[ $action ]] || return 0
-  if ! actions=$(stdout_or_stderr timeout 3 ostt process list --format json); then
+  if ! actions=$(stdout_or_stderr timeout -k 1 3 ostt process list --format json); then
     notify "Dictating without context" "$(first_line "$(ostt_error "$actions" "Could not list OSTT's processing actions.")")"
     return 0
   fi
@@ -157,10 +168,10 @@ pick_action() {
     notify "Dictating without context" "This app is set to '$action', which is not a processing action in ostt.toml."
     return 0
   fi
-  # `prompt_in_args` came with OSTT 0.0.33, which also keeps the history and
-  # recordings private to you.
+  # `prompt_in_args` came with OSTT 0.0.33, and 0.0.34 keeps everything OSTT
+  # writes private to you.
   if ! jq -e 'has("prompt_in_args")' <<<"$found" >/dev/null; then
-    notify "Dictating without context" "Context-aware dictation needs OSTT 0.0.33 or later. Run 'omarchy update', or the dictation setup if your OSTT is not from the AUR."
+    notify "Dictating without context" "Context-aware dictation needs OSTT 0.0.34 or later. Run 'omarchy update', or the dictation setup if your OSTT is not from the AUR."
     return 0
   fi
   if jq -e '.error' <<<"$found" >/dev/null; then
@@ -176,11 +187,23 @@ pick_action() {
   if jq -e '.screenshot' <<<"$app" >/dev/null; then
     if ! jq -e '.images' <<<"$found" >/dev/null; then
       notify "Dictating without a screenshot" "'$action' runs on an agent that takes no images."
-    elif ! timeout 5 grim -t jpeg -q 60 -g "$(jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$win")" "$context" 2>/dev/null; then
-      # JPEG at 60% keeps small text legible at a fraction of the PNG size.
-      rm -f "$context"
-      notify "Dictating without context" "Could not take a screenshot of the window."
-      return 0
+    else
+      # Re-verify the focused window right before grim so a window or workspace
+      # switch cannot silently screenshot an app with screenshots off.
+      local now now_addr now_class geom
+      now=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || now=""
+      now_addr=$(jq -r '.address // empty' <<<"$now" 2>/dev/null)
+      now_class=$(jq -r '.class // empty' <<<"$now" 2>/dev/null)
+      geom=$(jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$now" 2>/dev/null)
+      if [[ -z $now || $now_class != "$class" || ( -n $addr && $now_addr != "$addr" ) ]]; then
+        notify "Dictating without context" "The focused window changed before taking a screenshot."
+        return 0
+      elif ! timeout -k 1 5 grim -t jpeg -q 60 -g "$geom" "$context" 2>/dev/null; then
+        # JPEG at 60% keeps small text legible at a fraction of the PNG size.
+        rm -f "$context"
+        notify "Dictating without context" "Could not take a screenshot of the window."
+        return 0
+      fi
     fi
   fi
   printf '%s\n' "$action" >"$action_file"
@@ -202,12 +225,17 @@ stop_recorder() {
 start() {
   recording && return 0
   transcribing && fail "Still transcribing the previous dictation."
-  command -v ostt >/dev/null || fail "OSTT is not installed."
+  command -v ostt >/dev/null || start_fail "OSTT is not installed."
   # A missing model, or a broken config, fails at the key press, not after
-  # speaking.
-  local error
-  if ! error=$(timeout 3 ostt model current 2>&1 >/dev/null); then
-    fail "$(ostt_error "$error" "No transcription model is selected. Run 'ostt model'.")"
+  # speaking. Check both exit code and provider/model format (older OSTT
+  # prints "No model selected." with exit 0).
+  local model
+  if ! model=$(stdout_or_stderr timeout -k 1 3 ostt model current); then
+    start_fail "$(ostt_error "$model" "No transcription model is selected. Run 'ostt model'.")"
+  fi
+  model=$(first_line "$model")
+  if [[ -z $model || $model != */* ]]; then
+    start_fail "No transcription model is selected. Run 'ostt model'."
   fi
 
   rm -f "$error_file" "$audio" "$context" "$action_file"
@@ -222,13 +250,14 @@ start() {
   sleep 0.1
   if ! recording; then
     rm -f "$recorder_pid"
-    fail "Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
+    start_fail "Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
   fi
+  # Capture the active window and optional screenshot before pausing media or
+  # summoning the popup so a focus change cannot catch an unintended window.
+  pick_action
   # After the microphone starts, so the first word isn't lost. Each player
   # gets a second, and all of them two.
-  timeout 2 "$0" __pause-media
-  # Before the popup appears, though it never takes focus anyway.
-  pick_action
+  timeout -k 1 2 "$0" __pause-media 8>&-
   # Show the recording popup when the Omarchy shell is running.
   omarchy-shell -q shell summon io.github.kristoferlund.ostt-dictate '{}' </dev/null >/dev/null 2>&1 8>&- &
 }
@@ -237,21 +266,52 @@ stop() {
   recording || return 0
   # Transcribing from before the recorder stops, so status never reports
   # idle in between and closes the popup: this process stands in for the
-  # worker until it starts.
+  # worker until it writes its own PID.
   echo $$ >"$worker_pid"
   stop_recorder
-  timeout 2 "$0" __resume-media
+  timeout -k 1 2 "$0" __resume-media 8>&-
+  # Ignore accidental key taps (~<0.2s at 16 kHz 16-bit mono WAV).
+  local size=0
+  [[ -f $audio ]] && size=$(wc -c <"$audio" 2>/dev/null)
+  if (( size < 6400 )); then
+    rm -f "$worker_pid" "$audio" "$context" "$action_file"
+    return 0
+  fi
+  local pid
   setsid "$0" __transcribe </dev/null >/dev/null 2>&1 8>&- &
-  echo $! >"$worker_pid"
+  pid=$!
+  # Wait briefly for the worker to claim $worker_pid (or finish) so we never
+  # overwrite a fast worker's cleanup or leave a gap between PIDs.
+  for _ in {1..50}; do
+    [[ $(cat "$worker_pid" 2>/dev/null) != "$$" ]] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.01
+  done
+  if [[ $(cat "$worker_pid" 2>/dev/null) == "$$" ]]; then
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "$pid" >"$worker_pid"
+    else
+      rm -f "$worker_pid"
+    fi
+  fi
 }
 
 cancel() {
   if recording; then
     stop_recorder
-    timeout 2 "$0" __resume-media
+    timeout -k 1 2 "$0" __resume-media 8>&-
     rm -f "$audio"
   elif transcribing; then
-    kill -TERM -- "-$(cat "$worker_pid")" 2>/dev/null
+    local wpid
+    wpid=$(cat "$worker_pid" 2>/dev/null)
+    if [[ $wpid =~ ^[0-9]+$ ]]; then
+      kill -TERM -- "-$wpid" 2>/dev/null
+      for _ in {1..40}; do
+        kill -0 -- "-$wpid" 2>/dev/null || break
+        sleep 0.05
+      done
+      kill -0 -- "-$wpid" 2>/dev/null && kill -KILL -- "-$wpid" 2>/dev/null
+    fi
     rm -f "$worker_pid" "$audio"
   fi
   rm -f "$context" "$action_file"
@@ -259,24 +319,25 @@ cancel() {
 
 # The background half of stop: transcribe, process, paste, report failures.
 transcribe() {
+  printf '%s\n' "$$" >"$worker_pid"
   local error status action args=(--paste)
   action=$(cat "$action_file" 2>/dev/null)
-  [[ $action ]] && args+=(--process "$action")
-  [[ $action && -f $context ]] && args+=(--attach "$context")
+  [[ $action ]] && args+=("--process=$action")
+  [[ $action && -f $context ]] && args+=("--attach=$context")
   error=$(ostt transcribe "$audio" "${args[@]}" 2>&1 >/dev/null)
   status=$?
   case $status in
-    0) rm -f "$audio" "$context" ;;
+    0) rm -f "$audio" "$context" "$error_file" ;;
     # The action failed and ostt pasted the words unprocessed instead; they
     # are in its history, so processing can be retried from there, with the
     # screenshot, which is kept until the next dictation. The error's first
     # line says just that; its causes say why.
     3)
-      rm -f "$audio"
+      rm -f "$audio" "$error_file"
       local again="ostt process 1 $action"
       [[ -f $context ]] && again+=" --attach $context"
       notify "Processing failed, pasted as heard" \
-        "$(first_line "$(ostt_error "$error" | sed 1d)")"$'\n'"To process again: $again"
+        "$(ostt_cause "$error" "The processing action failed.")"$'\n'"To process again: $again"
       ;;
     # Keep the files for a retry.
     *)
@@ -290,11 +351,12 @@ transcribe() {
 
 apps() {
   local clients workspaces mapped invalid actions error="" pause=true
-  # Only what the menu needs: window titles must not reach jq's arguments,
-  # which other users on the computer can read.
-  clients=$(hyprctl clients -j 2>/dev/null | jq -c '[.[] | {class, workspace: {id: .workspace.id}}]' 2>/dev/null)
+  # Only what the menu needs: window titles, app classes and errors must not
+  # reach jq's arguments, which other users on the computer can read.
+  clients=$(timeout -k 1 2 hyprctl clients -j 2>/dev/null | jq -c '[.[] | {class, workspace: {id: .workspace.id}}]' 2>/dev/null)
   [[ $clients ]] || clients='[]'
-  workspaces=$(hyprctl monitors -j 2>/dev/null | jq '[.[].activeWorkspace.id]') || workspaces='[]'
+  workspaces=$(timeout -k 1 2 hyprctl monitors -j 2>/dev/null | jq -c '[.[].activeWorkspace.id]' 2>/dev/null)
+  [[ $workspaces ]] || workspaces='[]'
   if [[ ! -f $config ]]; then
     mapped='{}'
   elif mapped=$(config_tool apps "$config" 2>&1); then
@@ -309,19 +371,25 @@ apps() {
     error=${mapped:-Could not read $config.}
     mapped='{}'
   fi
-  if ! actions=$(stdout_or_stderr timeout 3 ostt process list --format json); then
+  if ! actions=$(stdout_or_stderr timeout -k 1 3 ostt process list --format json); then
     [[ $error ]] || error=$(ostt_error "$actions" "Could not list OSTT's processing actions.")
     actions='[]'
   fi
-  jq -n --argjson clients "$clients" --argjson workspaces "$workspaces" \
-    --argjson mapped "$mapped" --argjson actions "$actions" --arg error "$error" \
-    --argjson pause "$pause" '
-    ($clients
-      | map(select(.class != "" and (.workspace.id as $id | $workspaces | index($id))))
+  [[ $actions ]] || actions='[]'
+  jq -n \
+    --slurpfile clients <(printf '%s\n' "$clients") \
+    --slurpfile workspaces <(printf '%s\n' "$workspaces") \
+    --slurpfile mapped <(printf '%s\n' "$mapped") \
+    --slurpfile actions <(printf '%s\n' "$actions") \
+    --rawfile error <(printf '%s' "$error") \
+    --slurpfile pause <(printf '%s\n' "$pause") \
+    '
+    ($clients[0]
+      | map(select(.class != "" and (.workspace.id as $id | $workspaces[0] | index($id))))
       | map(.class) | unique) as $visible
-    | {error: $error, actions: $actions, pauseMedia: $pause,
-       apps: ($visible + ($mapped | keys - $visible)
-         | map({class: ., action: ($mapped[.].action // ""), screenshot: ($mapped[.].screenshot // false)}))}'
+    | {error: $error, actions: $actions[0], pauseMedia: $pause[0],
+       apps: ($visible + ($mapped[0] | keys - $visible)
+         | map({class: ., action: ($mapped[0][.].action // ""), screenshot: ($mapped[0][.].screenshot // false)}))}'
 }
 
 status() {
@@ -361,10 +429,17 @@ case "${1:-}" in
   status) shift; status "$@" ;;
   levels) exec tail -n0 -F "$levels" 2>/dev/null ;;
   apps) apps ;;
-  map) shift; config_tool map "$config" "$@" ;;
+  map)
+    shift
+    if (( $# >= 1 )) && [[ -n $1 && $1 != - && $1 != --stdin ]]; then
+      config_tool map "$config" --stdin "${@:2}" <<<"$1"
+    else
+      config_tool map "$config" "$@"
+    fi
+    ;;
   pause-media) shift; config_tool pause-media "$config" "$@" ;;
   __transcribe) transcribe ;;
   __pause-media) pause_media ;;
   __resume-media) resume_media ;;
-  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map <class> [<action> [--screenshot]]|pause-media [on|off]>" >&2; exit 1 ;;
+  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]>" >&2; exit 1 ;;
 esac

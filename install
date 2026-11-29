@@ -11,7 +11,7 @@ repo=$(dirname "$(realpath "$0")")
 bin="$HOME/.local/bin"
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 shortcuts="$config_home/ostt/shortcuts.lua"
-menu="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+menu="$config_home/omarchy/extensions/omarchy-menu.jsonc"
 begin="// ostt-omarchy-dictate:begin"
 end="// ostt-omarchy-dictate:end"
 # Single quotes: the menu runs the $(...) in "checked" itself.
@@ -34,17 +34,23 @@ for script in "$repo"/bin/*; do
   ln -sfn "$script" "$target"
 done
 
-if [[ -e $shortcuts && ! -L $shortcuts ]] && ! grep -q ostt-omarchy-dictate:managed "$shortcuts"; then
+# Copy shortcuts.lua rather than symlinking it, so editing it in place never
+# dirties the plugin checkout. Replace any legacy symlink from an older install.
+if [[ -L $shortcuts && $(readlink "$shortcuts") == "$repo/shortcuts.lua" ]]; then
+  rm -f "$shortcuts"
+fi
+if [[ -e $shortcuts || -L $shortcuts ]] && { [[ -L $shortcuts ]] || ! grep -q ostt-omarchy-dictate:managed "$shortcuts"; }; then
   echo "Skipped $shortcuts: a file of your own is there." >&2
 else
   mkdir -p "${shortcuts%/*}"
-  ln -sfn "$repo/shortcuts.lua" "$shortcuts"
+  cp "$repo/shortcuts.lua" "$shortcuts"
 fi
 
 # The menu extension is the user's file: only the marked block is ours.
 mkdir -p "${menu%/*}"
 [[ -s $menu ]] || printf '{\n}\n' >"$menu"
-temporary=$(mktemp "$menu.XXXXXX")
+menu_target=$(realpath "$menu")
+temporary=$(mktemp "$menu_target.XXXXXX")
 trap 'rm -f "$temporary"' EXIT
 # Passed through the environment: awk -v would eat the backslashes.
 BEGIN_MARK=$begin END_MARK=$end ENTRY=$entry awk '
@@ -56,14 +62,13 @@ BEGIN_MARK=$begin END_MARK=$end ENTRY=$entry awk '
   { print }
   !done && line == "{" { print "  " begin; print "  " entry; print "  " end; done = 1 }
   END { exit !done }
-' "$menu" >"$temporary" || {
+' "$menu_target" >"$temporary" || {
   echo "Could not find the opening brace on its own line in $menu; add this entry by hand:" >&2
   echo "  $entry" >&2
   exit 1
 }
-cat "$temporary" >"$menu"
-# exec skips the EXIT trap.
-rm -f "$temporary"
+chmod --reference="$menu_target" "$temporary" 2>/dev/null || chmod 644 "$temporary"
+mv "$temporary" "$menu_target"
 
 echo "OSTT is now listed in Setup > Defaults > Dictation."
 exec "$repo/bin/omarchy-install-dictation-ostt"

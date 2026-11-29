@@ -4,7 +4,7 @@ pause_media, which is true unless set to false.
     dictate_config.py apps <config>              JSON {"apps": {class: entry}, "invalid": [class],
                                                  "pause_media": bool or null if not valid}
     dictate_config.py lookup <config>            JSON entry of the class on stdin, or {}
-    dictate_config.py map <config> <class> [<action> [--screenshot]]
+    dictate_config.py map <config> (<class>|-|--stdin) [<action> [--screenshot]]
     dictate_config.py pause-media <config>       true or false; true if not valid
     dictate_config.py pause-media <config> on|off
 
@@ -12,6 +12,7 @@ An entry is {"action": str, "screenshot": bool}. Errors are printed as one
 line on stderr with exit status 1.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -165,25 +166,33 @@ def edit_pause_media(text, value):
 
 def change(path, edit_text):
     """Applies edit_text to the file, replacing it in one rename."""
-    try:
-        with open(path, newline="") as f:
-            text = f.read()
-    except FileNotFoundError:
-        text = ""
-    try:
-        result = edit_text(text)
-    except ConfigError as e:
-        raise ConfigError(f"{path}: {e}") from e
     target = os.path.realpath(path)
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".dictate.")
+    parent = os.path.dirname(target) or "."
+    os.makedirs(parent, exist_ok=True)
+    # Serialize concurrent writers with an exclusive flock on the parent dir
+    # so no extra lock file is left behind in the config directory.
+    dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with os.fdopen(fd, "w", newline="") as f:
-            f.write(result)
-        os.replace(tmp, target)
-    except BaseException:
-        os.unlink(tmp)
-        raise
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        try:
+            with open(target, newline="") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        try:
+            result = edit_text(text)
+        except ConfigError as e:
+            raise ConfigError(f"{path}: {e}") from e
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=".dictate.")
+        try:
+            with os.fdopen(fd, "w", newline="") as f:
+                f.write(result)
+            os.replace(tmp, target)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    finally:
+        os.close(dir_fd)
 
 
 def map_app(path, app, action, screenshot):
@@ -192,15 +201,24 @@ def map_app(path, app, action, screenshot):
     change(path, lambda text: edit(text, app, new_entry))
 
 
+def _read_app_stdin():
+    """Reads one app class from stdin without waiting for EOF."""
+    return sys.stdin.readline().rstrip("\r\n")
+
+
 def main(args):
-    if args[:1] == ["map"] and len(args) >= 3 and not args[2]:
-        raise ConfigError("Usage: ostt-dictate map <class> [<action> [--screenshot]]")
+    usage_map = "Usage: ostt-dictate map (<class>|-|--stdin) [<action> [--screenshot]]"
+    if args[:1] == ["map"] and len(args) >= 3:
+        app = _read_app_stdin() if args[2] in ("-", "--stdin") else args[2]
+        if not app:
+            raise ConfigError(usage_map)
+        args = ["map", args[1], app, *args[3:]]
     match args:
         case ["apps", path]:
             print(json.dumps(apps(path)))
         case ["lookup", path]:
             # The app comes on stdin, out of sight of other users.
-            print(json.dumps(lookup(path, sys.stdin.read().rstrip("\n"))))
+            print(json.dumps(lookup(path, _read_app_stdin())))
         case ["map", path, app]:
             map_app(path, app, "", False)
         case ["map", path, app, action] if not action.startswith("-"):
@@ -208,7 +226,7 @@ def main(args):
         case ["map", path, app, action, "--screenshot"] if not action.startswith("-"):
             map_app(path, app, action, True)
         case ["map", *_]:
-            raise ConfigError("Usage: ostt-dictate map <class> [<action> [--screenshot]]")
+            raise ConfigError(usage_map)
         case ["pause-media", path]:
             print(json.dumps(pause_media(load(path)) is not False))
         case ["pause-media", path, ("on" | "off") as value]:

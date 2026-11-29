@@ -1,13 +1,18 @@
 """Tests for lib/dictate_config.py. Run with: python3 -m unittest discover tests"""
 
+import io
 import os
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
 import dictate_config as dc  # noqa: E402
+
+SCRIPT = os.path.join(os.path.dirname(__file__), "..", "lib", "dictate_config.py")
 
 ENTRY = {"action": "ghostwriter", "screenshot": True}
 
@@ -138,6 +143,54 @@ class Read(unittest.TestCase):
             dc.main(["map", self.path, "Slack", "--screenshot"])
         with self.assertRaises(dc.ConfigError):
             dc.main(["map", self.path, "", "clean"])
+
+    def test_map_reads_class_from_stdin(self):
+        with mock.patch("sys.stdin", io.StringIO("Slack\n")):
+            dc.main(["map", self.path, "--stdin", "ghostwriter", "--screenshot"])
+        self.assertEqual(dc.lookup(self.path, "Slack"), ENTRY)
+
+        with mock.patch("sys.stdin", io.StringIO("Slack\n")):
+            dc.main(["map", self.path, "-"])
+        self.assertEqual(dc.lookup(self.path, "Slack"), {})
+
+        with mock.patch("sys.stdin", io.StringIO("\n")):
+            with self.assertRaises(dc.ConfigError):
+                dc.main(["map", self.path, "--stdin", "clean"])
+
+    def test_map_stdin_does_not_wait_for_eof(self):
+        proc = subprocess.Popen(
+            [sys.executable, SCRIPT, "map", self.path, "--stdin", "clean"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            proc.stdin.write("Firefox\n")
+            proc.stdin.flush()
+            self.assertEqual(proc.wait(timeout=3), 0)
+        finally:
+            proc.stdin.close()
+            proc.stdout.close()
+            proc.stderr.close()
+        self.assertEqual(dc.lookup(self.path, "Firefox"), {"action": "clean", "screenshot": False})
+
+    def test_concurrent_map_calls_do_not_lose_updates(self):
+        apps = [f"App{i}" for i in range(8)]
+        procs = [
+            subprocess.Popen(
+                [sys.executable, SCRIPT, "map", self.path, "--stdin", "clean"],
+                stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for _ in apps
+        ]
+        for proc, app in zip(procs, apps):
+            proc.stdin.write(app + "\n")
+            proc.stdin.close()
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=5), 0, proc.stderr.read())
+            proc.stderr.close()
+        saved = dc.apps(self.path)["apps"]
+        self.assertEqual(set(saved), set(apps))
+        self.assertEqual(os.listdir(self.dir.name), ["dictate.toml"])
 
 
 if __name__ == "__main__":

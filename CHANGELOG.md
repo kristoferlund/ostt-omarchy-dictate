@@ -4,6 +4,16 @@ All notable changes to OSTT Dictation for Omarchy are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version in `manifest.json` matches the latest release.
 
+## [Unreleased]
+
+### Fixed
+
+- Setup and dictation start now verify that `ostt model current` returns a valid `provider/model` instead of only checking its exit code, preventing fresh setups and recordings from proceeding without a model selected.
+- App classes, window metadata, and OSTT errors are kept out of `/proc/<pid>/cmdline` in `ostt-dictate apps` and `ostt-dictate map`, and concurrent writes to `dictate.toml` are serialized with `flock`.
+- The focused window is re-verified immediately before taking a screenshot (and captured before pausing media), preventing a window switch from capturing an unintended app.
+- Fixed `ostt-dictate` lifecycle edge cases: empty `hyprctl monitors` output in `apps`, bounded PGID teardown on `cancel`, worker PID handoff races and lock FD leaks on `stop`, truncated exit-3 processing failure notifications, accidental short key taps (`< 0.2s`), and error state reporting on startup failures.
+- Installer and uninstall safety: `shortcuts.lua` is copied instead of symlinked, `cuda_fits` requires CUDA 13 specifically, `ostt_current` validates numeric versions, conflicting OSTT packages are replaced atomically, temporary `ostt.toml` copies and `ostt-error.sh` temp files are cleaned up via traps, `omarchy-menu.jsonc` uses `XDG_CONFIG_HOME` and atomic replacement, and `uninstall` cleans up the runtime directory.
+
 ## [0.1.3] - 2026-10-30
 
 ### Changed
