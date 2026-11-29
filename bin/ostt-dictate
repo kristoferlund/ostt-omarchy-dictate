@@ -387,7 +387,12 @@ apps() {
     ($clients[0]
       | map(select(.class != "" and (.workspace.id as $id | $workspaces[0] | index($id))))
       | map(.class) | unique) as $visible
-    | {error: $error, actions: $actions[0], pauseMedia: $pause[0],
+    | ($actions[0] | map(
+        if (.error // "") == "" and (.prompt_in_args == true) then
+          .error = "Runs on an agent that gets your words as command-line arguments; give it another agent in ostt.toml."
+        else . end
+      )) as $checked_actions
+    | {error: $error, actions: $checked_actions, pauseMedia: $pause[0],
        apps: ($visible + ($mapped[0] | keys - $visible)
          | map({class: ., action: ($mapped[0][.].action // ""), screenshot: ($mapped[0][.].screenshot // false)}))}'
 }

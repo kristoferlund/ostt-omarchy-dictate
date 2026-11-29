@@ -21,7 +21,7 @@ Item {
 
   function open(payloadJson) {
     closeTimer.stop()
-    if (!root.mapped) {
+    if (!root.opened) {
       root.levels = []
       root.phase = "recording"
     }
@@ -76,6 +76,9 @@ Item {
     stdout: SplitParser {
       onRead: function(line) { root.apply(line) }
     }
+    // If the follower exits or fails to spawn while shown, never leave the
+    // pill stranded on screen.
+    onRunningChanged: if (!running && root.mapped) root.close()
   }
 
   Process {

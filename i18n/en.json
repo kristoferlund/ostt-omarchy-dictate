@@ -18,6 +18,7 @@
   "action.header": "ACTION",
   "action.plain": "Plain transcription",
   "action.plainDescription": "No processing, your words as heard",
+  "action.promptInArgs": "Runs on an agent that gets your words as command-line arguments; give it another agent in ostt.toml.",
   "screenshot.header": "SCREEN CONTEXT",
   "screenshot.label": "Send a screenshot",
   "screenshot.chooseAction": "Choose an action first.",
