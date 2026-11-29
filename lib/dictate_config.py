@@ -4,6 +4,8 @@ pause_media, which is true unless set to false.
     dictate_config.py apps <config>              JSON {"apps": {class: entry}, "invalid": [class],
                                                  "pause_media": bool or null if not valid}
     dictate_config.py lookup <config>            JSON entry of the class on stdin, or {}
+    dictate_config.py start-info <config>        JSON {"pause_media": bool, "app": entry, "error": str}
+                                                 for the class on stdin
     dictate_config.py map <config> (<class>|-|--stdin) [<action> [--screenshot]]
     dictate_config.py pause-media <config>       true or false; true if not valid
     dictate_config.py pause-media <config> on|off
@@ -75,6 +77,27 @@ def lookup(path, app):
     if (parsed := entry(value)) is None:
         raise ConfigError(f"The entry for {app} in {path} is not valid; it must look like {EXAMPLE}")
     return parsed
+
+
+def start_info(path, app):
+    """Combined pause_media and app lookup so `ostt-dictate start` forks python once."""
+    try:
+        document = load(path)
+    except ConfigError as e:
+        return {"pause_media": True, "app": {}, "error": str(e)}
+    pm = pause_media(document) is not False
+    if not app:
+        return {"pause_media": pm, "app": {}, "error": ""}
+    value = document.get("apps", {}).get(app)
+    if value is None:
+        return {"pause_media": pm, "app": {}, "error": ""}
+    if (parsed := entry(value)) is None:
+        return {
+            "pause_media": pm,
+            "app": {},
+            "error": f"The entry for {app} in {path} is not valid; it must look like {EXAMPLE}",
+        }
+    return {"pause_media": pm, "app": parsed, "error": ""}
 
 
 def _key_of(line):
@@ -219,6 +242,8 @@ def main(args):
         case ["lookup", path]:
             # The app comes on stdin, out of sight of other users.
             print(json.dumps(lookup(path, _read_app_stdin())))
+        case ["start-info", path]:
+            print(json.dumps(start_info(path, _read_app_stdin())))
         case ["map", path, app]:
             map_app(path, app, "", False)
         case ["map", path, app, action] if not action.startswith("-"):

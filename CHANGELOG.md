@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Focus-safe pasting: dictation captures the focused Hyprland window at start and verifies it right before pasting via `ostt paste` (with a `wl-copy` + `wtype` fallback for OSTT 0.0.34/0.0.35). If focus changed during transcription or AI processing, the text is copied to the clipboard without overwriting it and a notification tells you.
+- Distinct `"processing"` phase across `ostt-dictate status`, the bar widget, and the recording popup (accented spinner and wave), plus a subtle action/screenshot badge on the recording pill when context-aware dictation is active.
+
+### Changed
+
+- `ostt-dictate status --follow` now uses `inotifywait` with pure-bash process checks and a pure-bash fallback instead of polling forks, eliminating idle and recording fork storms.
+- Reduced `ostt-dictate start` latency by combining `dictate_config.py` startup reads, collapsing redundant `jq` invocations, and summoning the popup before pausing media players.
+
 ### Fixed
 
 - Setup and dictation start now verify that `ostt model current` returns a valid `provider/model` instead of only checking its exit code, preventing fresh setups and recordings from proceeding without a model selected.

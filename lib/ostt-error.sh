@@ -16,14 +16,18 @@ ostt_error() {
   printf '%s' "$error"
 }
 
-# The specific cause behind a wrapper error (such as exit-3 processing
-# failure): drops the first line of ostt_error and, when the next line ends
-# with a colon (e.g. "Agent 'claude' failed (exit code 1):"), joins the line
-# after it so the actual reason is not truncated off.
+# The specific cause behind a processing failure (from `ostt transcribe
+# --process` or `ostt process`): drops a leading "Processing failed..." wrapper
+# line if present and, when the next line ends with a colon (e.g.
+# "Agent 'claude' failed (exit code 1):"), joins the line after it so the
+# actual reason is not truncated off.
 ostt_cause() {
   local full causes first second
   full=$(ostt_error "$1")
-  causes=$(sed 1d <<<"$full")
+  causes=$full
+  if [[ $full == Processing\ failed*$'\n'* ]]; then
+    causes=$(sed 1d <<<"$full")
+  fi
   if [[ $causes ]]; then
     first=${causes%%$'\n'*}
     if [[ $first == *: && $causes == *$'\n'* ]]; then
@@ -33,8 +37,6 @@ ostt_cause() {
     else
       printf '%s' "$first"
     fi
-  elif [[ $full ]]; then
-    printf '%s' "${full%%$'\n'*}"
   else
     printf '%s' "${2:-}"
   fi

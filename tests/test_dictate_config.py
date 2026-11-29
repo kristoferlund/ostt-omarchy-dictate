@@ -112,6 +112,21 @@ class Read(unittest.TestCase):
         self.write('[apps]\nfoot = { action = "clean" }\n')
         self.assertEqual(dc.lookup(self.path, "foot"), {"action": "clean", "screenshot": False})
 
+    def test_start_info_combines_pause_media_and_lookup(self):
+        self.write('pause_media = false\n[apps]\nSlack = { action = "ghostwriter", screenshot = true }\nBad = "x"\n')
+        self.assertEqual(
+            dc.start_info(self.path, "Slack"),
+            {"pause_media": False, "app": ENTRY, "error": ""},
+        )
+        self.assertEqual(
+            dc.start_info(self.path, "Firefox"),
+            {"pause_media": False, "app": {}, "error": ""},
+        )
+        bad = dc.start_info(self.path, "Bad")
+        self.assertFalse(bad["pause_media"])
+        self.assertEqual(bad["app"], {})
+        self.assertIn("Bad", bad["error"])
+
     # Which apps send screenshots to an agent is the user's own business, even
     # in a file an older setup left readable by others.
     def test_map_writes_atomically_and_privately(self):
