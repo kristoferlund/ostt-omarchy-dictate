@@ -372,21 +372,10 @@ cancel() {
 
 paste_text() {
   local text="$1" paste_err
-  if ostt paste --help >/dev/null 2>&1; then
-    if ! paste_err=$(printf '%s' "$text" | timeout -k 1 10 ostt paste 2>&1 >/dev/null); then
-      printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null || true
-      notify "Could not paste — copied to clipboard" "$(first_line "$(ostt_error "$paste_err" "Paste failed.")")"
-      return 1
-    fi
-    return 0
-  fi
-  # Backwards-compatible fallback for OSTT 0.0.34/0.0.35 without `ostt paste`.
-  if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
-    notify "Dictation failed" "Could not copy text to clipboard."
+  if ! paste_err=$(printf '%s' "$text" | timeout -k 1 10 ostt paste 2>&1 >/dev/null); then
+    printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null || true
+    notify "Could not paste — copied to clipboard" "$(first_line "$(ostt_error "$paste_err" "Paste failed.")")"
     return 1
-  fi
-  if command -v wtype >/dev/null; then
-    timeout -k 1 5 wtype -M ctrl -k v -m ctrl 2>/dev/null || true
   fi
 }
 
@@ -395,7 +384,9 @@ deliver_text() {
   if [[ -n $target ]]; then
     now_addr=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null) || now_addr=""
   fi
-  if [[ -n $target && $now_addr != "$target" ]]; then
+  # An empty answer means the focus query failed (or nothing has focus):
+  # paste as before rather than report a window change that may not be real.
+  if [[ -n $target && -n $now_addr && $now_addr != "$target" ]]; then
     if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
       notify "Dictation failed" "Window changed and could not copy text to clipboard."
       return 1
@@ -404,6 +395,34 @@ deliver_text() {
     return 0
   fi
   paste_text "$text"
+}
+
+# Single-call path for OSTT without `ostt paste` (0.0.34/0.0.35).
+transcribe_legacy() {
+  local action="$1" error status args=(--paste)
+  [[ $action ]] && args+=("--process=$action")
+  [[ $action && -f $context ]] && args+=("--attach=$context")
+  error=$(ostt transcribe "$audio" "${args[@]}" 2>&1 >/dev/null)
+  status=$?
+  case $status in
+    0) rm -f "$audio" "$context" "$error_file" ;;
+    # The action failed and ostt pasted the words unprocessed instead; they
+    # are in its history, so processing can be retried from there.
+    3)
+      rm -f "$audio" "$error_file"
+      local again="ostt process 1 $action"
+      [[ -f $context ]] && again+=" --attach $context"
+      notify "Processing failed, pasted as heard" \
+        "$(ostt_cause "$error" "The processing action failed.")"$'\n'"To process again: $again"
+      ;;
+    # Keep the files for a retry.
+    *)
+      error=$(ostt_error "$error" "Transcription failed.")
+      printf '%s\n' "$error" >"$error_file"
+      notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe $audio ${args[*]}"
+      return 1
+      ;;
+  esac
 }
 
 # The background half of stop: transcribe, optionally process, then paste if
@@ -418,6 +437,14 @@ transcribe() {
   local error="" action="" target="" raw_text="" text=""
   read -r action 2>/dev/null <"$action_file" || true
   read -r target 2>/dev/null <"$target_file" || true
+
+  # OSTT 0.0.34/0.0.35 have no `ostt paste`: let OSTT transcribe, process and
+  # paste in one call, so its paste settings still apply. These versions get
+  # no focus guard and no processing phase.
+  if ! ostt paste --help >/dev/null 2>&1; then
+    transcribe_legacy "$action"
+    return
+  fi
 
   if ! ostt transcribe "$audio" >"$raw_file" 2>"$err_file"; then
     error=$(ostt_error "$(cat "$err_file" 2>/dev/null)" "Transcription failed.")
