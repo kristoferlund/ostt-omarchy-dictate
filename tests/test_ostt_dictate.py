@@ -364,14 +364,29 @@ exit 1
         self.assertEqual(self.read_state("wl_copy.log"), "Hello world")
         self.assertIn("Window changed", self.read_state("notify.log") or "")
 
-    def test_legacy_ostt_without_paste_falls_back_to_wl_copy_and_wtype(self):
+    def test_legacy_ostt_without_paste_uses_single_transcribe_paste_call(self):
+        # OSTT 0.0.34/0.0.35 must paste through OSTT itself, so the user's
+        # [output.paste] settings (paste key, clipboard restore) still apply.
         self.set_state("paste_supported", "0")
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("stop").returncode, 0)
         self.wait_for_status("idle")
+        calls = self.read_state("ostt_calls.log") or ""
+        self.assertRegex(calls, r"(?m)^transcribe \S+ --paste$")
+        self.assertNotIn("process 1", calls)
         self.assertIsNone(self.read_state("paste.log"))
-        self.assertEqual(self.read_state("wl_copy.log"), "Hello world")
-        self.assertIn("-k v", self.read_state("wtype.log") or "")
+        self.assertIsNone(self.read_state("wl_copy.log"))
+        self.assertIsNone(self.read_state("wtype.log"))
+
+    def test_failed_focus_query_still_pastes(self):
+        # An empty answer from hyprctl is not a window change.
+        self.set_state("switch_window_on_transcribe", "")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertEqual(self.read_state("paste.log"), "Hello world")
+        self.assertIsNone(self.read_state("wl_copy.log"))
+        self.assertNotIn("Window changed", self.read_state("notify.log") or "")
 
     def test_exit_3_processing_fallback_preserves_raw_paste_and_full_error(self):
         with open(self.dictate_toml, "w", encoding="utf-8") as f:
