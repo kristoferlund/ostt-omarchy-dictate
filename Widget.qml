@@ -23,7 +23,7 @@ Panel {
   id: root
   moduleName: "io.github.kristoferlund.ostt-dictate"
 
-  // idle | recording | transcribing | error, or "" while OSTT is unavailable.
+  // idle | recording | transcribing | processing | error, or "" while OSTT is unavailable.
   property string phase: ""
   // ostt-dictate or ostt is not on PATH: the setup has not run, or stopped
   // before installing OSTT.
@@ -34,7 +34,7 @@ Panel {
   property bool errorFresh: false
   readonly property bool hideWhenIdle: setting("hideWhenIdle", false)
 
-  readonly property bool busy: phase === "recording" || phase === "transcribing"
+  readonly property bool busy: phase === "recording" || phase === "transcribing" || phase === "processing"
   readonly property color barForeground: root.bar ? root.bar.foreground : Commons.Color.foreground
   readonly property color barUrgent: root.bar ? root.bar.urgent : Commons.Color.urgent
   readonly property string barFontFamily: root.bar ? root.bar.fontFamily : ""
@@ -409,6 +409,7 @@ Panel {
     text: {
       if (root.needsSetup) return "󰍬"
       if (root.phase === "transcribing") return "󰔟"
+      if (root.phase === "processing") return "󱐋"
       if (root.phase === "error" && root.errorFresh) return "󰍭"
       return "󰍬"
     }
@@ -418,6 +419,7 @@ Panel {
       if (root.needsSetup) return strings.t("tooltip.setup")
       if (root.phase === "recording") return strings.t("tooltip.recording")
       if (root.phase === "transcribing") return strings.t("tooltip.transcribing")
+      if (root.phase === "processing") return strings.t("tooltip.processing")
       if (root.phase === "error") return strings.t("tooltip.failed").arg(root.errorText)
       return strings.t("tooltip.idle")
     }
@@ -428,8 +430,8 @@ Panel {
         if (root.busy) root.run("cancel")
         else root.toggle()
       } else if (b === Qt.LeftButton) {
-        // Toggle refuses new work while transcribing; nothing to do then.
-        if (root.phase !== "transcribing") root.run("toggle")
+        // Toggle refuses new work while transcribing or processing; nothing to do then.
+        if (root.phase !== "transcribing" && root.phase !== "processing") root.run("toggle")
       }
     }
   }
@@ -478,6 +480,7 @@ Panel {
             title: strings.t("card.title")
             meta: root.phase === "recording" ? strings.t("card.recording")
               : root.phase === "transcribing" ? strings.t("card.transcribing")
+              : root.phase === "processing" ? strings.t("card.processing")
               : root.phase === "error" ? strings.t("card.failed").arg(root.singleLineError(root.errorText))
               : strings.t("card.ready")
             foreground: root.barForeground

@@ -10,15 +10,20 @@ import qs.Commons as Commons
 Item {
   id: pill
 
-  // recording | transcribing
+  // recording | transcribing | processing
   property string phase: "recording"
   // Input levels from 0 to 1, oldest first; the newest bar is on the right.
   property var levels: []
+  // Optional active processing action label and screenshot indicator.
+  property string actionLabel: ""
+  property bool hasScreenshot: false
 
   signal cancelClicked()
   signal confirmClicked()
 
   readonly property bool recording: phase === "recording"
+  readonly property bool processing: phase === "processing"
+  readonly property bool showBadge: actionLabel !== "" || hasScreenshot
   readonly property int bars: 22
   readonly property int pillHeight: Style.space(32)
   readonly property int button: Style.space(23)
@@ -71,12 +76,13 @@ Item {
 
   Rectangle {
     id: card
-    width: pill.inset + pill.button + pill.gap + meter.width + pill.gap + pill.button + pill.inset
+    width: pill.inset + pill.button + pill.gap + meter.width + (pill.showBadge ? pill.gap + badge.width : 0) + pill.gap + pill.button + pill.inset
     height: pill.pillHeight
     radius: height / 2
     color: pill.surface
     border.width: 1
     border.color: Util.alpha(pill.ink, 0.08)
+    Behavior on width { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
 
     // Cancel: discard the recording, or the pending transcription.
     Rectangle {
@@ -132,7 +138,7 @@ Item {
           width: pill.barWidth
           height: Math.max(pill.barWidth, Math.round(pill.meterHeight * level))
           radius: width / 2
-          color: pill.ink
+          color: pill.processing ? Commons.Color.accent : pill.ink
           // Older bars fade a little, so the meter reads left to right.
           opacity: pill.recording ? 0.35 + 0.65 * (index + 1) / pill.bars : 0.6
 
@@ -144,10 +150,51 @@ Item {
       }
     }
 
-    // Confirm: stop recording and transcribe. A spinner while transcribing.
+    // Subtle confirmation badge when a processing action or screenshot is active.
+    Rectangle {
+      id: badge
+      visible: pill.showBadge
+      x: meter.x + meter.width + pill.gap
+      anchors.verticalCenter: parent.verticalCenter
+      height: pill.button
+      width: pill.showBadge ? badgeRow.implicitWidth + Style.space(12) : 0
+      radius: height / 2
+      color: pill.processing ? Util.alpha(Commons.Color.accent, 0.2) : Util.alpha(pill.ink, 0.1)
+      Behavior on color { ColorAnimation { duration: Style.duration(160) } }
+
+      Row {
+        id: badgeRow
+        anchors.centerIn: parent
+        spacing: Style.space(4)
+
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          visible: pill.hasScreenshot
+          textFormat: Text.PlainText
+          text: "󰄀"
+          color: pill.processing ? Commons.Color.accent : pill.ink
+          opacity: 0.85
+          font.pixelSize: Style.font.caption
+        }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          visible: pill.actionLabel !== ""
+          width: Math.min(implicitWidth, Style.space(110))
+          elide: Text.ElideRight
+          maximumLineCount: 1
+          textFormat: Text.PlainText
+          text: pill.actionLabel
+          color: pill.processing ? Commons.Color.accent : pill.ink
+          opacity: 0.85
+          font.pixelSize: Style.font.caption
+        }
+      }
+    }
+
+    // Confirm: stop recording and transcribe. A spinner while transcribing or processing.
     Rectangle {
       id: confirm
-      x: meter.x + meter.width + pill.gap
+      x: (pill.showBadge ? badge.x + badge.width : meter.x + meter.width) + pill.gap
       anchors.verticalCenter: parent.verticalCenter
       width: pill.button
       height: width
@@ -179,7 +226,7 @@ Item {
         rotation: pill.wavePhase * 720
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
-          strokeColor: pill.ink
+          strokeColor: pill.processing ? Commons.Color.accent : pill.ink
           strokeWidth: Math.max(2, Style.space(2.5))
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap

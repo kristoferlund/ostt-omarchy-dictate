@@ -18,12 +18,16 @@ Item {
   property bool mapped: false
   property string phase: "recording"
   property var levels: []
+  property string actionLabel: ""
+  property bool hasScreenshot: false
 
   function open(payloadJson) {
     closeTimer.stop()
     if (!root.opened) {
       root.levels = []
       root.phase = "recording"
+      root.actionLabel = ""
+      root.hasScreenshot = false
     }
     root.mapped = true
     root.opened = true
@@ -42,8 +46,10 @@ Item {
       return
     }
     var state = String(status.state || "idle")
-    if (state === "recording" || state === "transcribing") {
+    if (state === "recording" || state === "transcribing" || state === "processing") {
       root.phase = state
+      root.actionLabel = String(status.action || "")
+      root.hasScreenshot = status.screenshot === true
     } else if (root.opened) {
       // Idle or failed: OSTT has pasted, the user cancelled, or the error
       // went out as a notification. Nothing left to show.
@@ -103,6 +109,8 @@ Item {
       anchors.bottomMargin: Style.space(80)
       phase: root.phase
       levels: root.levels
+      actionLabel: root.actionLabel
+      hasScreenshot: root.hasScreenshot
       onCancelClicked: Quickshell.execDetached(["ostt-dictate", "cancel"])
       onConfirmClicked: Quickshell.execDetached(["ostt-dictate", "stop"])
 

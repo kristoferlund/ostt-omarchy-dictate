@@ -1,8 +1,10 @@
 #!/bin/bash
 
-# Records from the default microphone without a terminal, then hands the
-# recording to `ostt transcribe --paste`. Each command returns at once; the
-# recorder and the transcription run in the background.
+# Records from the default microphone without a terminal, then transcribes with
+# `ostt transcribe`, optionally runs a processing action via `ostt process`, and
+# pastes into the original focused window via `ostt paste` (or copies to the
+# clipboard if focus changed). Each command returns at once; the recorder and
+# transcription run in the background.
 #
 # Apps listed in ~/.config/ostt/dictate.toml send the transcript through their
 # processing action; with screenshot = true, a screenshot of the window taken
@@ -28,10 +30,16 @@ dir="${XDG_RUNTIME_DIR:-/tmp/ostt-dictate-$UID}/ostt-dictate"
 audio="$dir/recording.wav"
 recorder_pid="$dir/recorder.pid"
 worker_pid="$dir/worker.pid"
+phase_file="$dir/phase"
 error_file="$dir/error"
 levels="$dir/levels"
 context="$dir/context.jpg"
 action_file="$dir/action"
+action_name_file="$dir/action.name"
+target_file="$dir/target"
+raw_file="$dir/transcript.txt"
+out_file="$dir/processed.txt"
+err_file="$dir/worker.err"
 paused="$dir/paused"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/ostt/dictate.toml"
 
@@ -83,24 +91,37 @@ fi
 chmod 700 "$dir" || fail "Could not make $dir private."
 
 # True while the process in the pid file is alive and still the one we started.
+# Reads /proc/<pid>/cmdline in pure bash so status --follow never forks grep.
 running() {
-  local pid
+  local pid cmd=""
   read -r pid 2>/dev/null <"$1" || return 1
-  [[ $pid =~ ^[0-9]+$ ]] && grep -qa "$2" "/proc/$pid/cmdline" 2>/dev/null
+  [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || return 1
+  while IFS= read -r -d '' cmd; do
+    [[ $cmd == *"$2"* ]] && return 0
+  done <"/proc/$pid/cmdline" 2>/dev/null
+  [[ -n $cmd && $cmd == *"$2"* ]] && return 0
+  return 1
 }
 
 recording() { running "$recorder_pid" ffmpeg; }
 transcribing() { running "$worker_pid" ostt-dictate; }
 
-state() {
+# Sets REPLY to: recording | transcribing | processing | error | idle.
+read_state() {
   if recording; then
-    echo recording
+    REPLY=recording
   elif transcribing; then
-    echo transcribing
+    local phase=""
+    read -r phase 2>/dev/null <"$phase_file" || true
+    if [[ $phase == processing ]]; then
+      REPLY=processing
+    else
+      REPLY=transcribing
+    fi
   elif [[ -s $error_file ]]; then
-    echo error
+    REPLY=error
   else
-    echo idle
+    REPLY=idle
   fi
 }
 
@@ -122,7 +143,9 @@ mpris() {
 # mirrors other players.
 pause_media() {
   : >"$paused"
-  [[ ! -f $config || $(config_tool pause-media "$config" 2>/dev/null) != false ]] || return 0
+  if [[ ${1:-} != --force ]]; then
+    [[ ! -f $config || $(config_tool pause-media "$config" 2>/dev/null) != false ]] || return 0
+  fi
   local player
   for player in $(busctl --user list --acquired --no-legend 2>/dev/null |
     awk '$1 ~ /^org\.mpris\.MediaPlayer2\./ && $1 !~ /playerctld/ { print $1 }'); do
@@ -140,25 +163,12 @@ resume_media() {
   rm -f "$paused"
 }
 
-# Looks up the focused app in the config. A listed app gets its action, and a
-# screenshot of its window if it asks for one and the action can use it; any
-# other app gets plain dictation. Problems are reported and fall back rather
-# than block dictation, and every step is time-limited because the hold key's
-# release waits for it.
+# Validates the focused app's processing action and optionally takes a
+# screenshot of its window. Problems are reported and fall back to plain
+# dictation rather than blocking.
 pick_action() {
-  [[ -f $config ]] || return 0
-  local win addr class app action actions found
-  win=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || return 0
-  addr=$(jq -r '.address // empty' <<<"$win" 2>/dev/null)
-  class=$(jq -r '.class // empty' <<<"$win" 2>/dev/null)
-  [[ $class ]] || return 0
-  # The app goes on stdin: in arguments, other users could see what you use.
-  if ! app=$(config_tool lookup "$config" <<<"$class" 2>&1); then
-    notify "Dictating without context" "$(first_line "${app:-Could not read $config.}")"
-    return 0
-  fi
-  action=$(jq -r '.action // empty' <<<"$app")
-  [[ $action ]] || return 0
+  local action="$1" want_shot="$2" addr="$3" class="$4"
+  local actions found has_pia="" pia="" images="" act_name="" act_err=""
   if ! actions=$(stdout_or_stderr timeout -k 1 3 ostt process list --format json); then
     notify "Dictating without context" "$(first_line "$(ostt_error "$actions" "Could not list OSTT's processing actions.")")"
     return 0
@@ -168,33 +178,44 @@ pick_action() {
     notify "Dictating without context" "This app is set to '$action', which is not a processing action in ostt.toml."
     return 0
   fi
+  {
+    read -r has_pia
+    read -r pia
+    read -r images
+    read -r act_name
+    read -r act_err
+  } < <(jq -r 'has("prompt_in_args"), (.prompt_in_args == true), (.images == true), (.name // .id // ""), ((.error // "") | split("\n")[0] // "")' <<<"$found")
   # `prompt_in_args` came with OSTT 0.0.33, and 0.0.34 keeps everything OSTT
   # writes private to you.
-  if ! jq -e 'has("prompt_in_args")' <<<"$found" >/dev/null; then
+  if [[ $has_pia != true ]]; then
     notify "Dictating without context" "Context-aware dictation needs OSTT 0.0.34 or later. Run 'omarchy update', or the dictation setup if your OSTT is not from the AUR."
     return 0
   fi
-  if jq -e '.error' <<<"$found" >/dev/null; then
-    notify "Dictating without context" "$(first_line "$(jq -r '.error' <<<"$found")")"
+  if [[ $act_err ]]; then
+    notify "Dictating without context" "$act_err"
     return 0
   fi
   # An agent that takes the prompt as a command-line argument, like GitHub
   # Copilot, shows your words to other users on the computer: never run one.
-  if jq -e '.prompt_in_args' <<<"$found" >/dev/null; then
+  if [[ $pia == true ]]; then
     notify "Dictating without context" "'$action' runs on an agent that gets your words as a command-line argument, where other users on this computer can see them. Give it another agent in ostt.toml."
     return 0
   fi
-  if jq -e '.screenshot' <<<"$app" >/dev/null; then
-    if ! jq -e '.images' <<<"$found" >/dev/null; then
+  if [[ $want_shot == true ]]; then
+    if [[ $images != true ]]; then
       notify "Dictating without a screenshot" "'$action' runs on an agent that takes no images."
     else
       # Re-verify the focused window right before grim so a window or workspace
       # switch cannot silently screenshot an app with screenshots off.
-      local now now_addr now_class geom
+      local now now_addr="" now_class="" geom=""
       now=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || now=""
-      now_addr=$(jq -r '.address // empty' <<<"$now" 2>/dev/null)
-      now_class=$(jq -r '.class // empty' <<<"$now" 2>/dev/null)
-      geom=$(jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$now" 2>/dev/null)
+      if [[ $now ]]; then
+        {
+          read -r now_addr
+          read -r now_class
+          read -r geom
+        } < <(jq -r '(.address // ""), (.class // ""), "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$now" 2>/dev/null)
+      fi
       if [[ -z $now || $now_class != "$class" || ( -n $addr && $now_addr != "$addr" ) ]]; then
         notify "Dictating without context" "The focused window changed before taking a screenshot."
         return 0
@@ -207,6 +228,7 @@ pick_action() {
     fi
   fi
   printf '%s\n' "$action" >"$action_file"
+  printf '%s\n' "${act_name:-$action}" >"$action_name_file"
 }
 
 # Sends SIGINT so ffmpeg finishes the WAV header, and waits for it.
@@ -238,7 +260,7 @@ start() {
     start_fail "No transcription model is selected. Run 'ostt model'."
   fi
 
-  rm -f "$error_file" "$audio" "$context" "$action_file"
+  rm -f "$error_file" "$audio" "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file"
   : >"$levels"
   # One capture: 16 kHz mono WAV for OSTT, and the RMS level every 50 ms for
   # the popup's meter.
@@ -252,14 +274,44 @@ start() {
     rm -f "$recorder_pid"
     start_fail "Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
   fi
-  # Capture the active window and optional screenshot before pausing media or
-  # summoning the popup so a focus change cannot catch an unintended window.
-  pick_action
-  # After the microphone starts, so the first word isn't lost. Each player
-  # gets a second, and all of them two.
-  timeout -k 1 2 "$0" __pause-media 8>&-
-  # Show the recording popup when the Omarchy shell is running.
+
+  # Capture the active window address (to guard paste against focus changes)
+  # and class (for per-app actions) once, before pausing media or summoning
+  # the popup.
+  local win="" addr="" class=""
+  win=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || win=""
+  if [[ $win ]]; then
+    {
+      read -r addr
+      read -r class
+    } < <(jq -r '(.address // ""), (.class // "")' <<<"$win" 2>/dev/null)
+  fi
+  [[ $addr ]] && printf '%s\n' "$addr" >"$target_file"
+
+  local should_pause=true action="" want_shot=false cfg_err="" info
+  if [[ -f $config ]]; then
+    if info=$(config_tool start-info "$config" <<<"$class" 2>&1); then
+      {
+        read -r should_pause
+        read -r action
+        read -r want_shot
+        read -r cfg_err
+      } < <(jq -r '(if .pause_media == false then false else true end), (.app.action // ""), (.app.screenshot == true), (.error // "")' <<<"$info" 2>/dev/null)
+    else
+      cfg_err=$(first_line "${info:-Could not read $config.}")
+    fi
+  fi
+  if [[ $cfg_err ]]; then
+    notify "Dictating without context" "$(first_line "$cfg_err")"
+  elif [[ $action ]]; then
+    pick_action "$action" "$want_shot" "$addr" "$class"
+  fi
+
+  # Show the recording popup promptly (after any screenshot, before media pause).
   omarchy-shell -q shell summon io.github.kristoferlund.ostt-dictate '{}' </dev/null >/dev/null 2>&1 8>&- &
+  if [[ $should_pause != false ]]; then
+    timeout -k 1 2 "$0" __pause-media --force 8>&-
+  fi
 }
 
 stop() {
@@ -268,13 +320,14 @@ stop() {
   # idle in between and closes the popup: this process stands in for the
   # worker until it writes its own PID.
   echo $$ >"$worker_pid"
+  printf '%s\n' transcribing >"$phase_file"
   stop_recorder
   timeout -k 1 2 "$0" __resume-media 8>&-
   # Ignore accidental key taps (~<0.2s at 16 kHz 16-bit mono WAV).
   local size=0
   [[ -f $audio ]] && size=$(wc -c <"$audio" 2>/dev/null)
   if (( size < 6400 )); then
-    rm -f "$worker_pid" "$audio" "$context" "$action_file"
+    rm -f "$worker_pid" "$phase_file" "$audio" "$context" "$action_file" "$action_name_file" "$target_file"
     return 0
   fi
   local pid
@@ -291,7 +344,7 @@ stop() {
     if kill -0 "$pid" 2>/dev/null; then
       echo "$pid" >"$worker_pid"
     else
-      rm -f "$worker_pid"
+      rm -f "$worker_pid" "$phase_file"
     fi
   fi
 }
@@ -314,14 +367,39 @@ cancel() {
     fi
     rm -f "$worker_pid" "$audio"
   fi
-  rm -f "$context" "$action_file"
+  rm -f "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file"
 }
 
-# The background half of stop: transcribe, process, paste, report failures.
-transcribe() {
-  printf '%s\n' "$$" >"$worker_pid"
-  local error status action args=(--paste)
-  action=$(cat "$action_file" 2>/dev/null)
+paste_text() {
+  local text="$1" paste_err
+  if ! paste_err=$(printf '%s' "$text" | timeout -k 1 10 ostt paste 2>&1 >/dev/null); then
+    printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null || true
+    notify "Could not paste — copied to clipboard" "$(first_line "$(ostt_error "$paste_err" "Paste failed.")")"
+    return 1
+  fi
+}
+
+deliver_text() {
+  local text="$1" target="$2" now_addr=""
+  if [[ -n $target ]]; then
+    now_addr=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null) || now_addr=""
+  fi
+  # An empty answer means the focus query failed (or nothing has focus):
+  # paste as before rather than report a window change that may not be real.
+  if [[ -n $target && -n $now_addr && $now_addr != "$target" ]]; then
+    if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
+      notify "Dictation failed" "Window changed and could not copy text to clipboard."
+      return 1
+    fi
+    notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
+    return 0
+  fi
+  paste_text "$text"
+}
+
+# Single-call path for OSTT without `ostt paste` (0.0.34/0.0.35).
+transcribe_legacy() {
+  local action="$1" error status args=(--paste)
   [[ $action ]] && args+=("--process=$action")
   [[ $action && -f $context ]] && args+=("--attach=$context")
   error=$(ostt transcribe "$audio" "${args[@]}" 2>&1 >/dev/null)
@@ -329,9 +407,7 @@ transcribe() {
   case $status in
     0) rm -f "$audio" "$context" "$error_file" ;;
     # The action failed and ostt pasted the words unprocessed instead; they
-    # are in its history, so processing can be retried from there, with the
-    # screenshot, which is kept until the next dictation. The error's first
-    # line says just that; its causes say why.
+    # are in its history, so processing can be retried from there.
     3)
       rm -f "$audio" "$error_file"
       local again="ostt process 1 $action"
@@ -344,9 +420,70 @@ transcribe() {
       error=$(ostt_error "$error" "Transcription failed.")
       printf '%s\n' "$error" >"$error_file"
       notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe $audio ${args[*]}"
+      return 1
       ;;
   esac
-  rm -f "$worker_pid" "$action_file"
+}
+
+# The background half of stop: transcribe, optionally process, then paste if
+# focus stayed on the original window.
+transcribe() {
+  printf '%s\n' "$$" >"$worker_pid"
+  printf '%s\n' transcribing >"$phase_file"
+  trap 'rm -f "$raw_file" "$out_file" "$err_file" "$worker_pid" "$phase_file" "$action_file" "$action_name_file" "$target_file"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+
+  local error="" action="" target="" raw_text="" text=""
+  read -r action 2>/dev/null <"$action_file" || true
+  read -r target 2>/dev/null <"$target_file" || true
+
+  # OSTT 0.0.34/0.0.35 have no `ostt paste`: let OSTT transcribe, process and
+  # paste in one call, so its paste settings still apply. These versions get
+  # no focus guard and no processing phase.
+  if ! ostt paste --help >/dev/null 2>&1; then
+    transcribe_legacy "$action"
+    return
+  fi
+
+  if ! ostt transcribe "$audio" >"$raw_file" 2>"$err_file"; then
+    error=$(ostt_error "$(cat "$err_file" 2>/dev/null)" "Transcription failed.")
+    printf '%s\n' "$error" >"$error_file"
+    local retry_args=("$audio")
+    [[ $action ]] && retry_args+=("--process=$action")
+    [[ $action && -f $context ]] && retry_args+=("--attach=$context")
+    notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe ${retry_args[*]}"
+    return 1
+  fi
+  rm -f "$audio" "$error_file"
+  raw_text=$(<"$raw_file")
+  if [[ -z $raw_text ]]; then
+    rm -f "$context"
+    return 0
+  fi
+
+  text=$raw_text
+  if [[ $action ]]; then
+    printf '%s\n' processing >"$phase_file"
+    local proc_args=(1 "$action")
+    [[ -f $context ]] && proc_args+=("--attach=$context")
+    if ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
+      text=$(<"$out_file")
+      rm -f "$context"
+    else
+      local proc_err again="ostt process 1 $action"
+      [[ -f $context ]] && again+=" --attach $context"
+      proc_err=$(cat "$err_file" 2>/dev/null)
+      notify "Processing failed, pasted as heard" \
+        "$(ostt_cause "$proc_err" "The processing action failed.")"$'\n'"To process again: $again"
+      text=$raw_text
+    fi
+  else
+    rm -f "$context"
+  fi
+
+  [[ -n $text ]] || return 0
+  deliver_text "$text" "$target"
 }
 
 apps() {
@@ -397,8 +534,35 @@ apps() {
          | map({class: ., action: ($mapped[0][.].action // ""), screenshot: ($mapped[0][.].screenshot // false)}))}'
 }
 
+status_inotify_pid=""
+cleanup_status() {
+  if [[ $status_inotify_pid ]]; then
+    kill "$status_inotify_pid" 2>/dev/null || true
+  fi
+}
+
+emit_status() {
+  local json="$1" state="$2" act="$3" shot="$4" out
+  if [[ $json ]]; then
+    if [[ $state == idle ]]; then
+      out='{"state":"idle"}'
+    elif [[ $state == error ]]; then
+      out=$(jq -cn --arg state "$state" --rawfile error <(cat "$error_file" 2>/dev/null) \
+        '{state: $state, error: ($error | rtrimstr("\n"))}')
+    else
+      out=$(jq -cn --arg state "$state" --arg action "$act" --argjson screenshot "$shot" \
+        '{state: $state} + (if $action != "" then {action: $action} else {} end) + (if $screenshot then {screenshot: true} else {} end)')
+    fi
+  else
+    out=$state
+  fi
+  # Exit once the reader (a bar widget or popup) goes away.
+  printf '%s\n' "$out" || exit 0
+}
+
 status() {
-  local json="" follow="" last="" current
+  local json="" follow="" last="" current act="" shot=false err_sig="" key="" arg
+  local use_inotify="" fifo="" rc=0
   for arg in "$@"; do
     case $arg in
       --json) json=1 ;;
@@ -406,20 +570,79 @@ status() {
       *) echo "Usage: ostt-dictate status [--json] [--follow]" >&2; exit 1 ;;
     esac
   done
+
+  if [[ $follow ]]; then
+    trap cleanup_status EXIT
+    trap 'exit 0' INT TERM PIPE
+    if command -v inotifywait >/dev/null; then
+      exec 7< <(inotifywait -q -m -e create,close_write,moved_to,delete \
+        --exclude '/(levels|lock|recorder\.log|transcript\.txt|processed\.txt|worker\.err|\.wait\.[0-9]+)$' \
+        --format '%f' "$dir" 2>/dev/null)
+      status_inotify_pid=$!
+      use_inotify=1
+    fi
+  fi
+
   while :; do
-    current=$(state)
-    if [[ $current != "$last" ]]; then
-      last=$current
-      if [[ $json ]]; then
-        current=$(jq -cn --arg state "$current" --rawfile error <(cat "$error_file" 2>/dev/null) \
-          '{state: $state} + (if $state == "error" then {error: ($error | rtrimstr("\n"))} else {} end)')
-      fi
-      # Exit once the reader (a bar widget) goes away.
-      printf '%s\n' "$current" || exit 0
+    read_state
+    current=$REPLY
+    act=""
+    shot=false
+    err_sig=""
+    if [[ $current == recording || $current == transcribing || $current == processing ]]; then
+      read -r act 2>/dev/null <"$action_name_file" || read -r act 2>/dev/null <"$action_file" || act=""
+      [[ -f $context ]] && shot=true
+    elif [[ $current == error ]]; then
+      read -r err_sig 2>/dev/null <"$error_file" || err_sig=""
+    fi
+    if [[ $json ]]; then
+      key="${current}|${act}|${shot}|${err_sig}"
+    else
+      key=$current
+    fi
+    if [[ $key != "$last" ]]; then
+      last=$key
+      emit_status "$json" "$current" "$act" "$shot"
     fi
     [[ $follow ]] || return 0
-    # Quick while dictating, so the popup closes as soon as the text is in.
-    if [[ $last == recording || $last == transcribing ]]; then sleep 0.05; else sleep 0.2; fi
+    if [[ $use_inotify ]]; then
+      # Block with zero wakeups while idle/error; while active, also wake
+      # every 0.5s in pure bash in case ffmpeg or the worker dies via SIGKILL.
+      rc=0
+      if [[ $current == recording || $current == transcribing || $current == processing ]]; then
+        read -r -t 0.5 _ <&7 || rc=$?
+      else
+        read -r _ <&7 || rc=$?
+      fi
+      # rc == 1 means EOF (inotifywait exited); fall back to pure-bash wait.
+      if (( rc == 1 )); then
+        exec 7<&-
+        status_inotify_pid=""
+        use_inotify=""
+      fi
+    else
+      if [[ ! $fifo ]]; then
+        fifo="$dir/.wait.$$"
+        mkfifo -m 600 "$fifo" 2>/dev/null || fifo=""
+        if [[ $fifo ]]; then
+          exec 9<>"$fifo"
+          rm -f "$fifo"
+        fi
+      fi
+      if [[ $fifo ]]; then
+        if [[ $current == recording || $current == transcribing || $current == processing ]]; then
+          read -r -t 0.05 _ <&9 || true
+        else
+          read -r -t 0.2 _ <&9 || true
+        fi
+      else
+        if [[ $current == recording || $current == transcribing || $current == processing ]]; then
+          sleep 0.05
+        else
+          sleep 0.2
+        fi
+      fi
+    fi
   done
 }
 
@@ -444,7 +667,7 @@ case "${1:-}" in
     ;;
   pause-media) shift; config_tool pause-media "$config" "$@" ;;
   __transcribe) transcribe ;;
-  __pause-media) pause_media ;;
+  __pause-media) shift; pause_media "$@" ;;
   __resume-media) resume_media ;;
   *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]>" >&2; exit 1 ;;
 esac

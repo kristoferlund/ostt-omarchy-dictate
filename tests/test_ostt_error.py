@@ -81,6 +81,13 @@ class OsttError(unittest.TestCase):
             "    Action timed out after 60s\n"
         )
         self.assertEqual(ostt_cause(stderr, "Fallback"), "Action timed out after 60s")
+        direct = (
+            "Error: Agent 'claude' failed (exit code 1):\n"
+            "\n"
+            "Caused by:\n"
+            "    Not logged in\n"
+        )
+        self.assertEqual(ostt_cause(direct, "Fallback"), "Agent 'claude' failed (exit code 1): Not logged in")
         self.assertEqual(ostt_cause("Error: Only wrapper\n", "Fallback"), "Only wrapper")
         self.assertEqual(ostt_cause("", "Fallback"), "Fallback")
 
