@@ -28,6 +28,9 @@ Panel {
   // ostt-dictate or ostt is not on PATH: the setup has not run, or stopped
   // before installing OSTT.
   property bool needsSetup: false
+  // Setup is done once OSTT is Omarchy's dictation, which is its last step:
+  // the commands alone are there after a setup that failed halfway.
+  readonly property string setupDone: "command -v ostt-dictate >/dev/null && command -v ostt >/dev/null && [ \"$(omarchy-default-dictation 2>/dev/null)\" = ostt ]"
   property string errorText: ""
   // An error is shown prominently for a while, then the widget calms down;
   // the next dictation clears it.
@@ -317,12 +320,25 @@ Panel {
 
   Process {
     id: setupCheck
-    command: ["sh", "-c", "command -v ostt-dictate >/dev/null && command -v ostt >/dev/null"]
+    command: ["sh", "-c", root.setupDone]
     running: true
     onExited: function(exitCode) {
       var missing = exitCode !== 0
       root.needsSetup = missing
       if (!missing && !follower.running) follower.running = true
+    }
+  }
+
+  Process {
+    id: clickCheck
+    command: ["sh", "-c", root.setupDone]
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.run("toggle")
+      } else {
+        root.needsSetup = true
+        root.setUp()
+      }
     }
   }
 
@@ -431,7 +447,11 @@ Panel {
         else root.toggle()
       } else if (b === Qt.LeftButton) {
         // Toggle refuses new work while transcribing or processing; nothing to do then.
-        if (root.phase !== "transcribing" && root.phase !== "processing") root.run("toggle")
+        if (root.phase === "transcribing" || root.phase === "processing") return
+        // Starting a dictation: check first that OSTT is still set up, as it
+        // may have been removed since the widget last looked.
+        if (root.busy) root.run("toggle")
+        else if (!clickCheck.running) clickCheck.running = true
       }
     }
   }
