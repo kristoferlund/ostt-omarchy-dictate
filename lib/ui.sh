@@ -18,6 +18,8 @@ hex_color() {
   printf '\033[38;2;%d;%d;%dm' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"
 }
 
+# The scripts that source this use the colors directly.
+# shellcheck disable=SC2034
 bold="" accent="" muted="" green="" red="" reset=""
 if [[ -t 1 ]]; then
   bold=$'\033[1m'

@@ -48,8 +48,8 @@ jobs:
 
       - name: Check shell and Lua scripts
         run: |
-          for file in bin/* install uninstall lib/*.sh; do bash -n "$file"; done
-          shellcheck -x bin/* install uninstall lib/*.sh
+          for file in bin/* install uninstall update lib/*.sh; do bash -n "$file"; done
+          shellcheck -x bin/* install uninstall update lib/*.sh
           luac -p shortcuts.lua
 
       - name: Check QML syntax
