@@ -27,5 +27,9 @@
   "screenshot.noImages": "O agente desta ação não aceita imagens.",
   "screenshot.description": "A ação também vê a janela como ela está quando o ditado começa.",
   "media.label": "Pausar mídia durante a gravação",
-  "media.description": "Músicas e vídeos em reprodução pausam enquanto você fala e continuam quando você para."
+  "media.description": "Músicas e vídeos em reprodução pausam enquanto você fala e continuam quando você para.",
+  "tooltip.update": "Há uma atualização do OSTT Dictation. Clique com o botão direito para atualizar.",
+  "update.header": "ATUALIZAÇÃO",
+  "update.description": "Uma nova versão do OSTT Dictation está disponível. Ao atualizar, você vê o que há de novo e depois o shell reinicia para carregá-la.",
+  "update.button": "Atualizar"
 }

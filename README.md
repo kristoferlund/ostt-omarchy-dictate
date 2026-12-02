@@ -170,13 +170,23 @@ switch for pausing media while recording.
 
 ## Update
 
+When a new version is available, a dot appears on the microphone in the bar.
+Right-click it and choose **Update**. A terminal shows what is new, and asks
+before it updates the plugin, links any new scripts and restarts the shell, so
+the new widget and popup are loaded. The plugin checks for a new version a
+minute after the shell starts, then every six hours.
+
+To update from a terminal instead:
+
 ```bash
-omarchy plugin update io.github.kristoferlund.ostt-dictate --yes
+~/.config/omarchy/plugins/io.github.kristoferlund.ostt-dictate/update
 ```
 
-Without `--yes`, Omarchy shows the code changes and asks first. The bar widget
-and the recording popup keep their old version until the shell restarts: run
-`omarchy restart shell`, or log out and back in.
+`omarchy plugin update` alone updates the files but neither links new scripts
+nor restarts the shell, so the old widget and popup stay loaded until you run
+`omarchy restart shell`.
+
+OSTT itself is a package, and updates with `omarchy update`.
 
 ## Remove
 

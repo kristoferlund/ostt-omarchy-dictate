@@ -3,9 +3,12 @@
 # Adds OSTT to Omarchy's dictation backends: links the scripts in bin/ into
 # ~/.local/bin, adds a cancel key, and lists OSTT in Setup > Defaults >
 # Dictation. Then runs the setup, which selecting OSTT there runs too. Safe to
-# run again.
+# run again. With --links-only (after an update), stops before the setup.
 
 set -e
+
+links_only=""
+[[ ${1:-} == --links-only ]] && links_only=1
 
 repo=$(dirname "$(realpath "$0")")
 bin="$HOME/.local/bin"
@@ -70,4 +73,5 @@ BEGIN_MARK=$begin END_MARK=$end ENTRY=$entry awk '
 chmod --reference="$menu_target" "$temporary" 2>/dev/null || chmod 644 "$temporary"
 mv "$temporary" "$menu_target"
 
+[[ $links_only ]] && exit 0
 exec "$repo/bin/omarchy-install-dictation-ostt"
