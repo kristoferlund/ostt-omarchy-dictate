@@ -219,6 +219,8 @@ setup_context() {
   done
   if (( ${#missing[@]} == 0 )); then
     write_plugin_config
+    context_ready=1
+    ok "Context-aware dictation is set up. To choose the apps that use it, right-click OSTT's microphone in the bar."
     return 0
   fi
   if [[ ! -f $ostt_config ]]; then
@@ -228,19 +230,22 @@ setup_context() {
 
   step "Context-aware dictation lets you choose what happens to your words in each app. An AI agent can tidy them up (Text cleanup), or also carry out spoken instructions such as \"reply saying I can't make it\" (Ghostwriter). You can let it see a screenshot of the app's window too, so it gets names and terms on screen right. Every other app keeps plain transcription."
   echo
-  confirm "Set up context-aware dictation?" || return 0
+  if ! confirm "Set up context-aware dictation?"; then
+    say "Skipped. To add it later, run this setup again from {{Setup > Defaults > Dictation > OSTT}}."
+    return 0
+  fi
 
   if ! jq -e 'any(.[]; .installed)' <<<"$agents" >/dev/null; then
     step "Context-aware dictation runs on an AI agent such as $(jq -r '[.[] | select(.error | not) | .name] | join(", ")' <<<"$agents"), and none of them is installed. Install and sign in to one, then run this setup again."
     return 0
   fi
-  step "Your dictation is processed by an AI agent you already use. It has to be signed in."
+  say "Your dictation is processed by an AI agent you already use. It has to be signed in."
   tool=$(jq -r '.[] | select(.installed) | "\(.name)\(if .images then "" else " (no screenshots)" end)\t\(.id)"' <<<"$agents" |
     gum choose --label-delimiter=$'\t' --header "Which agent should process your dictation?") || return 0
   name=$(jq -r --arg id "$tool" '.[] | select(.id == $id) | .name' <<<"$agents")
   # The program as found now, so dictation runs it even where PATH differs.
   path=$(jq -r --arg id "$tool" '.[] | select(.id == $id) | .path' <<<"$agents")
-  echo
+  ok "Agent: **$name**"
 
   if ! models=$(stdout_or_stderr ostt agent models "$tool"); then
     say "Could not list $name's models: $(ostt_error "$models")"
@@ -258,6 +263,7 @@ setup_context() {
     say "That is not a valid model name, so context-aware dictation was not set up."
     return 0
   fi
+  ok "Model: **$model**"
 
   # Append to a copy and let OSTT load it before replacing the real file, so
   # a config this cannot extend is left untouched. Every step is checked:
@@ -304,7 +310,8 @@ setup_context() {
     '[.[] | select(.id as $id | $ARGS.positional | index($id)) | .name] | join(" and ")' "${missing[@]}")
   local them=them
   (( ${#missing[@]} == 1 )) && them=it
-  step "Added $added to $shown_config. To choose the apps that use $them, right-click OSTT's microphone in the bar."
+  context_ready=1
+  ok "Added $added to {{$shown_config}}. To choose the apps that use $them, right-click OSTT's microphone in the bar."
   for id in "${existing[@]}"; do
     [[ " ${unsafe[*]} " == *" $id "* ]] && continue
     say "The setup uses the '$id' action you already had, as it is."
@@ -380,16 +387,18 @@ Whisper Base     142 MB   many languages, smallest download, less accurate\twhis
 # Lets the user pick one of $models_offered, downloads it with OSTT's progress
 # line and selects it. Offers another try if the download fails.
 choose_model() {
-  local choice
+  local choice label
   say "Choose the speech model that turns your voice into text. It runs offline, on this computer, and is downloaded once."
   say "You can switch to any other model later, local or cloud, with {{ostt model}}."
   while true; do
     echo
     choice=$(gum choose --label-delimiter=$'\t' --header "Which speech model?" <<<"$models_offered") || return 1
     [[ -n $choice ]] || return 1
-    echo
-    if ostt model local download "$choice" && ostt model select "$choice" >/dev/null; then
-      ok "Dictation will use **$choice**."
+    label=$(awk -F'\t' -v id="$choice" '$2 == id { split($1, a, "  "); print a[1] }' <<<"$models_offered")
+    # OSTT shows the download's progress on stderr; its closing line on
+    # stdout only repeats it.
+    if ostt model local download "$choice" >/dev/null && ostt model select "$choice" >/dev/null; then
+      ok "Dictation will use **${label:-$choice}**."
       return 0
     fi
     echo
@@ -489,17 +498,40 @@ fi
 if local_model "$model" && ! ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
   echo
   if confirm "Keep the model loaded in the background, so dictation starts instantly?"; then
-    ostt daemon install >/dev/null && ok "The model stays loaded in the background."
+    if daemon_out=$(ostt daemon install 2>&1); then
+      ok "The model stays loaded in the background."
+    else
+      failed "Could not keep the model loaded: $(ostt_error "$daemon_out")"
+    fi
+  else
+    say "The model loads when you dictate. To keep it loaded later, run {{ostt daemon install}}."
   fi
 fi
 
+context_ready=""
 section "Context-aware dictation"
 setup_context || step "Context-aware dictation was not set up."
 
 omarchy-dictation-use ostt
 omarchy-restart-hyprctl >/dev/null 2>&1 || true
 
-section "Ready"
-ok "OSTT is now your dictation. $(omarchy-i18n dictation.hint)"
-say "Cancel a dictation with **Super + Ctrl + Alt + X**. Switch the speech model with {{ostt model}}."
+# The finish: OSTT's logo, that setup is done, and the few things to know.
+# A row is a label and what it does; labels share a column.
+row() {
+  printf '%s%-14s%s%s\n' "$bold" "$1" "$reset" "$2"
+}
+summary=$(
+  printf '%s%s┏┓┏╋╋%s   %sOSTT dictation is ready%s\n' "$accent" "$bold" "$reset" "$bold" "$reset"
+  printf '%s%s┗┛┛┗┗%s   %sSetup is complete.%s\n\n' "$accent" "$bold" "$reset" "$muted" "$reset"
+  row "Dictate" "$(omarchy-i18n dictation.hint)"
+  row "Cancel" "Super + Ctrl + Alt + X"
+  [[ $context_ready ]] && row "Context" "Right-click the microphone in the bar"
+  row "Change model" "${accent}${bold}ostt model${reset}"
+)
+echo
+if [[ -t 1 ]]; then
+  gum style --border rounded --padding "1 2" ${BORDER_FOREGROUND:+--border-foreground "$BORDER_FOREGROUND"} "$summary"
+else
+  printf '%s\n' "$summary"
+fi
 omarchy-notification-send -g 󰍬 "OSTT dictation is ready" "$(omarchy-i18n dictation.hint) Cancel with Super + Ctrl + Alt + X." -t 10000
