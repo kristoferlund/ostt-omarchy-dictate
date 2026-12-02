@@ -176,6 +176,10 @@ before it updates the plugin, links any new scripts and restarts the shell, so
 the new widget and popup are loaded. The plugin checks for a new version a
 minute after the shell starts, then every six hours.
 
+Version 0.1.3 and earlier have no update check. To update from those once,
+run `omarchy plugin update io.github.kristoferlund.ostt-dictate`, then
+`omarchy restart shell`. Later updates show up on the microphone.
+
 To update from a terminal instead:
 
 ```bash
