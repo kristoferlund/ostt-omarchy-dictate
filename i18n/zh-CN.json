@@ -18,6 +18,7 @@
   "action.header": "操作",
   "action.plain": "纯转写",
   "action.plainDescription": "不做处理，按原话输出",
+  "action.promptInArgs": "此操作使用的代理会通过命令行参数接收你的话；请在 ostt.toml 中为其改用其他代理。",
   "screenshot.header": "屏幕上下文",
   "screenshot.label": "发送截图",
   "screenshot.chooseAction": "请先选择一个操作。",

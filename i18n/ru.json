@@ -18,6 +18,7 @@
   "action.header": "ДЕЙСТВИЕ",
   "action.plain": "Обычная расшифровка",
   "action.plainDescription": "Без обработки, ваши слова как есть",
+  "action.promptInArgs": "Работает на агенте, который получает ваши слова в аргументах командной строки; назначьте другой агент в ostt.toml.",
   "screenshot.header": "КОНТЕКСТ ЭКРАНА",
   "screenshot.label": "Отправить снимок экрана",
   "screenshot.chooseAction": "Сначала выберите действие.",

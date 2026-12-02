@@ -18,6 +18,7 @@
   "action.header": "AÇÃO",
   "action.plain": "Transcrição simples",
   "action.plainDescription": "Sem processamento, suas palavras como foram ditas",
+  "action.promptInArgs": "Usa um agente que recebe suas palavras como argumentos de linha de comando; escolha outro agente em ostt.toml.",
   "screenshot.header": "CONTEXTO DA TELA",
   "screenshot.label": "Enviar uma captura de tela",
   "screenshot.chooseAction": "Escolha uma ação primeiro.",

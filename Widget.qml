@@ -35,6 +35,9 @@ Panel {
   readonly property bool hideWhenIdle: setting("hideWhenIdle", false)
 
   readonly property bool busy: phase === "recording" || phase === "transcribing"
+  readonly property color barForeground: root.bar ? root.bar.foreground : Commons.Color.foreground
+  readonly property color barUrgent: root.bar ? root.bar.urgent : Commons.Color.urgent
+  readonly property string barFontFamily: root.bar ? root.bar.fontFamily : ""
 
   // From `ostt-dictate apps`: [{ class, action, screenshot }] and
   // [{ id, name, description, images, error }].
@@ -87,6 +90,11 @@ Panel {
     }
   }
 
+  function singleLineError(text) {
+    var line = String(text || "").split(/\r?\n/)[0].trim()
+    return line.length > 80 ? line.slice(0, 79) + "…" : line
+  }
+
   function run(action) {
     if (root.bar) root.bar.run("ostt-dictate " + action)
   }
@@ -113,16 +121,20 @@ Panel {
     // Plain transcription is named where it is shown, so it follows the language.
     var options = [{ value: "", label: "", description: "", images: false, error: "" }]
     var actions = data.actions || []
-    for (var i = 0; i < actions.length; i++)
+    for (var i = 0; i < actions.length; i++) {
+      var err = String(actions[i].error || "")
+      if (err === "" && actions[i].prompt_in_args === true)
+        err = strings.t("action.promptInArgs")
       options.push({
         value: String(actions[i].id),
         label: String(actions[i].name || actions[i].id),
         description: String(actions[i].description || ""),
         // An OSTT too old to say cannot attach images at all.
         images: actions[i].images === true,
-        // Why the action cannot run, e.g. an unknown agent.
-        error: String(actions[i].error || "")
+        // Why the action cannot run, e.g. an unknown agent or prompt_in_args.
+        error: err
       })
+    }
     root.actionOptions = options
     var apps = data.apps || []
     // An expanded app that has just been set to plain transcription leaves
@@ -138,14 +150,22 @@ Panel {
     root.appsLoaded = true
   }
 
+  function startMap(command, input) {
+    mapProc.exited = false
+    mapProc.lastExitCode = 0
+    mapProc.errFinished = false
+    mapProc.errText = ""
+    mapProc.pendingInput = input
+    mapProc.command = command
+    mapProc.running = true
+  }
+
   function setApp(appClass, action, screenshot) {
     // Pass the app class over stdin so it never appears in /proc/<pid>/cmdline.
     var command = ["ostt-dictate", "map", "--stdin"]
     if (action !== "") command.push(action)
     if (action !== "" && screenshot) command.push("--screenshot")
-    mapProc.pendingInput = appClass
-    mapProc.command = command
-    mapProc.running = true
+    root.startMap(command, appClass)
   }
 
   function actionTakesImages(action) {
@@ -196,12 +216,10 @@ Panel {
 
   function togglePauseMedia() {
     if (root.changing) return
-    mapProc.pendingInput = ""
-    mapProc.command = ["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"]
-    mapProc.running = true
+    root.startMap(["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"], "")
   }
 
-  // Keyboard navigation: every row, then the options and the switch of the
+  // Keyboard navigation: every row, then the enabled options and switch of the
   // expanded one, then the media switch.
   function navKey(kind, appClass, value) {
     return [kind, appClass, value || ""].join("\u001f")
@@ -210,12 +228,16 @@ Panel {
   function navKeys() {
     var keys = []
     for (var i = 0; i < root.apps.length; i++) {
-      var appClass = String(root.apps[i]["class"])
+      var app = root.apps[i]
+      var appClass = String(app["class"])
       keys.push(root.navKey("row", appClass))
       if (appClass !== root.expandedClass) continue
-      for (var j = 0; j < root.actionOptions.length; j++)
-        keys.push(root.navKey("option", appClass, root.actionOptions[j].value))
-      keys.push(root.navKey("screenshot", appClass))
+      for (var j = 0; j < root.actionOptions.length; j++) {
+        if (root.actionOptions[j].error === "")
+          keys.push(root.navKey("option", appClass, root.actionOptions[j].value))
+      }
+      if (root.actionTakesImages(String(app.action || "")) || app.screenshot === true)
+        keys.push(root.navKey("screenshot", appClass))
     }
     keys.push(root.navKey("pauseMedia"))
     return keys
@@ -278,28 +300,35 @@ Panel {
   Process {
     id: follower
     command: ["ostt-dictate", "status", "--json", "--follow"]
-    running: true
+    running: !root.needsSetup
     stdout: SplitParser {
       onRead: function(line) { root.apply(line) }
     }
     // Stopped, or never started because ostt-dictate is missing (a failed
-    // start emits no exited): hide and try again shortly.
+    // start emits no exited): hide and try again shortly unless setup is needed.
     onRunningChanged: if (!running) {
       root.phase = ""
-      setupCheck.running = true
-      restartTimer.restart()
+      if (!root.needsSetup) {
+        setupCheck.running = true
+        restartTimer.restart()
+      }
     }
   }
 
   Process {
     id: setupCheck
-    command: ["sh", "-c", "command -v ostt-dictate && command -v ostt"]
+    command: ["sh", "-c", "command -v ostt-dictate >/dev/null && command -v ostt >/dev/null"]
     running: true
-    onExited: function(exitCode) { root.needsSetup = exitCode !== 0 }
+    onExited: function(exitCode) {
+      var missing = exitCode !== 0
+      root.needsSetup = missing
+      if (!missing && !follower.running) follower.running = true
+    }
   }
 
   // While setup is needed, notices when it has been done.
   Timer {
+    id: setupTimer
     interval: 5000
     repeat: true
     running: root.needsSetup
@@ -320,24 +349,51 @@ Panel {
   Process {
     id: mapProc
     property string pendingInput: ""
+    property bool exited: false
+    property int lastExitCode: 0
+    property bool errFinished: false
+    property string errText: ""
     stdinEnabled: true
+
+    function finish() {
+      root.mapError = lastExitCode === 0 ? "" : String(errText || strings.t("apps.saveFailed")).trim()
+      appsProc.running = true
+    }
+
     onStarted: {
       if (pendingInput !== "") {
         write(pendingInput + "\n")
         pendingInput = ""
       }
     }
-    stderr: StdioCollector { id: mapErr; waitForEnd: true }
+    stderr: StdioCollector {
+      id: mapErr
+      waitForEnd: true
+      onStreamFinished: {
+        mapProc.errText = String(text || "")
+        mapProc.errFinished = true
+        if (mapProc.exited) mapProc.finish()
+      }
+    }
     onExited: function(exitCode) {
-      root.mapError = exitCode === 0 ? "" : String(mapErr.text || strings.t("apps.saveFailed")).trim()
-      appsProc.running = true
+      lastExitCode = exitCode
+      exited = true
+      if (errFinished) finish()
+    }
+    // A failed spawn emits no exited; surface the error and reload.
+    onRunningChanged: {
+      if (!running && !exited) {
+        pendingInput = ""
+        root.mapError = strings.t("apps.saveFailed")
+        appsProc.running = true
+      }
     }
   }
 
   Timer {
     id: restartTimer
     interval: 5000
-    onTriggered: follower.running = true
+    onTriggered: if (!root.needsSetup) follower.running = true
   }
 
   Timer {
@@ -422,17 +478,17 @@ Panel {
             title: strings.t("card.title")
             meta: root.phase === "recording" ? strings.t("card.recording")
               : root.phase === "transcribing" ? strings.t("card.transcribing")
-              : root.phase === "error" ? strings.t("card.failed").arg(root.errorText)
+              : root.phase === "error" ? strings.t("card.failed").arg(root.singleLineError(root.errorText))
               : strings.t("card.ready")
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
+            foreground: root.barForeground
+            fontFamily: root.barFontFamily
             // The OSTT wordmark, as in the terminal app; text, so it takes the
             // theme's colour.
             iconComponent: Component {
               Text {
                 textFormat: Text.PlainText
                 text: "┏┓┏╋╋\n┗┛┛┗┗"
-                color: root.bar.foreground
+                color: root.barForeground
                 font.family: "monospace"
                 font.pixelSize: Style.font.title
               }
@@ -440,7 +496,7 @@ Panel {
           }
 
           PanelSeparator {
-            foreground: root.bar.foreground
+            foreground: root.barForeground
           }
 
           Column {
@@ -449,8 +505,8 @@ Panel {
 
             PanelSectionHeader {
               text: strings.t("apps.header")
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
+              foreground: root.barForeground
+              fontFamily: root.barFontFamily
             }
 
             Text {
@@ -463,9 +519,9 @@ Panel {
                 : !root.appsLoaded ? strings.t("apps.loading")
                 : root.apps.length === 0 ? strings.t("apps.none")
                 : strings.t("apps.hint")
-              color: error !== "" ? root.bar.urgent : root.bar.foreground
+              color: error !== "" ? root.barUrgent : root.barForeground
               opacity: error !== "" ? 1 : 0.6
-              font.family: root.bar.fontFamily
+              font.family: root.barFontFamily
               font.pixelSize: Style.font.bodySmall
             }
 
@@ -476,7 +532,7 @@ Panel {
           }
 
           PanelSeparator {
-            foreground: root.bar.foreground
+            foreground: root.barForeground
           }
 
           Toggle {
@@ -489,8 +545,8 @@ Panel {
             label: strings.t("media.label")
             description: strings.t("media.description")
             checked: root.pauseMedia
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
+            foreground: root.barForeground
+            fontFamily: root.barFontFamily
             titleSize: Style.font.bodySmall
             onClicked: root.togglePauseMedia()
           }
@@ -522,8 +578,8 @@ Panel {
     hasCursor: root.cursorActive && root.cursorKey === rowKey
     onHasCursorChanged: if (hasCursor && root.cursorFromKeyboard) root.reveal(header)
     current: expanded
-    foreground: root.bar.foreground
-    currentFill: Style.normalFillFor(root.bar.foreground, Commons.Color.accent)
+    foreground: root.barForeground
+    currentFill: Style.normalFillFor(root.barForeground, Commons.Color.accent)
     clip: true
 
     MouseArea {
@@ -563,9 +619,9 @@ Panel {
         visible: !appIcon.visible
         textFormat: Text.PlainText
         text: "󰣆"
-        color: root.bar.foreground
+        color: root.barForeground
         opacity: 0.6
-        font.family: root.bar.fontFamily
+        font.family: root.barFontFamily
         font.pixelSize: Style.font.title
       }
 
@@ -583,8 +639,8 @@ Panel {
           elide: Text.ElideRight
           textFormat: Text.PlainText
           text: row.appName
-          color: root.bar.foreground
-          font.family: root.bar.fontFamily
+          color: root.barForeground
+          font.family: root.barFontFamily
           font.pixelSize: Style.font.body
         }
         Text {
@@ -593,7 +649,7 @@ Panel {
           elide: Text.ElideRight
           textFormat: Text.PlainText
           text: row.appClass
-          color: root.bar.foreground
+          color: root.barForeground
           opacity: 0.5
           font.family: "monospace"
           font.pixelSize: Style.font.caption
@@ -614,8 +670,8 @@ Panel {
           visible: row.action !== "" && row.screenshot
           textFormat: Text.PlainText
           text: "󰄀"
-          color: root.bar.foreground
-          font.family: root.bar.fontFamily
+          color: root.barForeground
+          font.family: root.barFontFamily
           font.pixelSize: Style.font.bodySmall
         }
         Text {
@@ -624,9 +680,9 @@ Panel {
           elide: Text.ElideRight
           textFormat: Text.PlainText
           text: root.actionLabel(row.action)
-          color: root.bar.foreground
+          color: root.barForeground
           opacity: row.action !== "" ? 0.9 : 0.5
-          font.family: root.bar.fontFamily
+          font.family: root.barFontFamily
           font.pixelSize: Style.font.bodySmall
         }
       }
@@ -637,9 +693,9 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
         text: row.expanded ? "󰅀" : "󰅂"
-        color: root.bar.foreground
+        color: root.barForeground
         opacity: 0.6
-        font.family: root.bar.fontFamily
+        font.family: root.barFontFamily
         font.pixelSize: Style.font.body
       }
     }
@@ -664,8 +720,8 @@ Panel {
         PanelSectionHeader {
           leftPadding: Style.space(6)
           text: strings.t("action.header")
-          foreground: root.bar.foreground
-          fontFamily: root.bar.fontFamily
+          foreground: root.barForeground
+          fontFamily: root.barFontFamily
         }
 
         Repeater {
@@ -684,7 +740,7 @@ Panel {
             implicitHeight: optionText.implicitHeight + Style.space(12)
             hasCursor: root.cursorActive && root.cursorKey === key
             onHasCursorChanged: if (hasCursor && root.cursorFromKeyboard) root.reveal(option)
-            foreground: root.bar.foreground
+            foreground: root.barForeground
 
             Column {
               id: optionText
@@ -700,9 +756,9 @@ Panel {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.actionLabel(option.value)
-                color: root.bar.foreground
+                color: root.barForeground
                 opacity: option.chosen ? 1 : option.problem !== "" ? 0.4 : 0.75
-                font.family: root.bar.fontFamily
+                font.family: root.barFontFamily
                 font.pixelSize: Style.font.bodySmall
               }
               Text {
@@ -713,9 +769,9 @@ Panel {
                 text: option.problem !== "" ? option.problem
                   : option.value === "" ? strings.t("action.plainDescription")
                   : String(option.modelData.description || "")
-                color: option.problem !== "" ? root.bar.urgent : root.bar.foreground
+                color: option.problem !== "" ? root.barUrgent : root.barForeground
                 opacity: option.problem !== "" ? 0.8 : 0.5
-                font.family: root.bar.fontFamily
+                font.family: root.barFontFamily
                 font.pixelSize: Style.font.caption
               }
             }
@@ -728,7 +784,7 @@ Panel {
               textFormat: Text.PlainText
               text: "󰄬"
               color: Commons.Color.accent
-              font.family: root.bar.fontFamily
+              font.family: root.barFontFamily
               font.pixelSize: Style.font.bodySmall
             }
             MouseArea {
@@ -736,7 +792,7 @@ Panel {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: option.problem !== "" ? Qt.ArrowCursor : Qt.PointingHandCursor
-              onContainsMouseChanged: if (containsMouse) root.pointAt(option.key)
+              onContainsMouseChanged: if (containsMouse && option.problem === "") root.pointAt(option.key)
               onClicked: root.chooseAction(row.appClass, option.value)
             }
           }
@@ -752,8 +808,8 @@ Panel {
         PanelSectionHeader {
           leftPadding: Style.space(6)
           text: strings.t("screenshot.header")
-          foreground: root.bar.foreground
-          fontFamily: root.bar.fontFamily
+          foreground: root.barForeground
+          fontFamily: root.barFontFamily
         }
 
         Toggle {
@@ -764,15 +820,15 @@ Panel {
           enabled: takesImages || row.screenshot
           hasCursor: root.cursorActive && root.cursorKey === key
           onHasCursorChanged: if (hasCursor && root.cursorFromKeyboard) root.reveal(shot)
-          onHovered: function(isHovered) { if (isHovered) root.pointAt(key) }
+          onHovered: function(isHovered) { if (isHovered && shot.enabled) root.pointAt(key) }
           opacity: enabled ? 1 : 0.4
           label: strings.t("screenshot.label")
           description: row.action === "" ? strings.t("screenshot.chooseAction")
             : !takesImages ? strings.t("screenshot.noImages")
             : strings.t("screenshot.description")
           checked: row.screenshot
-          foreground: root.bar.foreground
-          fontFamily: root.bar.fontFamily
+          foreground: root.barForeground
+          fontFamily: root.barFontFamily
           titleSize: Style.font.bodySmall
           onClicked: root.toggleScreenshot(row.appClass)
         }

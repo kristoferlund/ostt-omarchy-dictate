@@ -18,6 +18,7 @@
   "action.header": "AKTION",
   "action.plain": "Reine Transkription",
   "action.plainDescription": "Keine Verarbeitung, deine Worte so, wie sie gehört wurden",
+  "action.promptInArgs": "Läuft auf einem Agenten, der deine Worte als Befehlszeilenargumente erhält; weise ihm in ostt.toml einen anderen Agenten zu.",
   "screenshot.header": "BILDSCHIRMKONTEXT",
   "screenshot.label": "Screenshot senden",
   "screenshot.chooseAction": "Wähle zuerst eine Aktion.",
