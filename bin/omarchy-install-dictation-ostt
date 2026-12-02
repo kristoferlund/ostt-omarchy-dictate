@@ -9,19 +9,102 @@ confirm() {
   gum confirm --affirmative "$(omarchy-i18n common.yes)" --negative "$(omarchy-i18n common.no)" "$1"
 }
 
-# Prints a paragraph wrapped at word boundaries to the terminal, at most 80
-# columns wide.
+# Omarchy exports the theme's gum colors (the floating terminal does this, and
+# sourcing it again keeps them current after a theme switch). The theme's
+# accent marks what should stand out, so the setup matches the desktop.
+# shellcheck disable=SC1091
+source omarchy-restart-gum 2>/dev/null || true
+
+# Prints the escape sequence for a #rrggbb foreground color.
+hex_color() {
+  local h=${1#\#}
+  [[ $h =~ ^[0-9a-fA-F]{6}$ ]] || return 1
+  printf '\033[38;2;%d;%d;%dm' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"
+}
+
+bold="" accent="" muted="" green="" red="" reset=""
+if [[ -t 1 ]]; then
+  bold=$'\033[1m'
+  reset=$'\033[0m'
+  green=$'\033[32m'
+  red=$'\033[31m'
+  accent=$(hex_color "${GUM_CONFIRM_PROMPT_FOREGROUND:-}") || accent=$'\033[33m'
+  muted=$(hex_color "${GUM_INPUT_PLACEHOLDER_FOREGROUND:-}") || muted=$'\033[2m'
+fi
+
+# Prints a paragraph wrapped at word boundaries, at most 80 columns wide.
+# **text** is printed bold, and {{text}} (commands, files, menu paths) bold in
+# the theme's accent color. Spaces inside either are kept from wrapping.
 say() {
   local cols
   cols=$(tput cols 2>/dev/null) || cols=80
   (( cols > 80 )) && cols=80
-  fold -s -w "$cols" <<<"$1"
+  awk '{
+    out = ""; inside = 0
+    for (i = 1; i <= length($0); i++) {
+      two = substr($0, i, 2)
+      if (two == "**" || two == "{{" || two == "}}") {
+        inside = (two == "}}") ? 0 : (two == "**" ? !inside : 1)
+        out = out two; i++; continue
+      }
+      c = substr($0, i, 1)
+      out = out ((c == " " && inside) ? "\001" : c)
+    }
+    print out
+  }' <<<"$1" | fold -s -w "$cols" | tr '\001' ' ' |
+    sed -e "s/{{\([^}]*\)}}/${accent}${bold}\1${reset}/g" \
+      -e "s/\*\*\([^*]*\)\*\*/${bold}\1${reset}/g"
 }
 
 # Starts a step of the setup: a blank line, then its explanation.
 step() {
   echo
   say "$1"
+}
+
+# Starts a part of the setup with a heading in the theme's accent color.
+section() {
+  echo
+  printf '%s%s%s%s\n' "$accent" "$bold" "$1" "$reset"
+}
+
+# A finished step, with a green check mark.
+ok() {
+  printf '%s✓%s ' "$green" "$reset"
+  say "$1"
+}
+
+# A failed step, with a red cross.
+failed() {
+  printf '%s✗%s ' "$red" "$reset"
+  say "$1"
+}
+
+# Runs a package install behind a spinner, with its output in a log, and shows
+# the end of that log if it fails. sudo asks for the password first, where the
+# user sees the prompt, and is kept fresh while a long AUR build runs: the
+# spinner keeps the terminal, so sudo inside it finds the cached password.
+install_quietly() {
+  local title=$1 log keepalive status=0
+  shift
+  sudo -v -p "Your password, to install packages: " || return 1
+  log=$(mktemp "${TMPDIR:-/tmp}/ostt-setup.XXXXXX") || return 1
+  (while sleep 50; do sudo -n -v 2>/dev/null || exit 0; done) &
+  keepalive=$!
+  # Single quotes: the inner bash expands $1 and $@.
+  # shellcheck disable=SC2016
+  gum spin --title "$title" -- bash -c 'log=$1; shift; "$@" >"$log" 2>&1' _ "$log" "$@" || status=$?
+  kill "$keepalive" 2>/dev/null || true
+  wait "$keepalive" 2>/dev/null || true
+  if (( status == 0 )); then
+    rm -f "$log"
+    return 0
+  fi
+  echo
+  tail -n 15 "$log" | sed 's/^/  /'
+  echo
+  say "The full output is in {{$log}}."
+  return "$status"
 }
 
 repo="$(dirname "$(realpath "$0")")/.."
@@ -54,16 +137,18 @@ current_model() {
   printf '%s\n' "$m"
 }
 
-# True if OSTT is 0.0.34 or later: it keeps the history and recordings
-# private to you, and says which actions run on an agent that takes the
-# prompt as a command-line argument.
+# The oldest OSTT dictation fully works with: 0.0.36 adds `ostt paste` and
+# `ostt model current`, which dictation and this setup rely on.
+min_version=0.0.36
+
+# True if OSTT is $min_version or later.
 ostt_current() {
   local version
   version=$(ostt --version 2>/dev/null) || return 1
   version=${version#ostt }
   version=${version%%-*}
   [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
-  [[ $(printf '%s\n' 0.0.34 "$version" | LC_ALL=C sort -V | head -n 1) == 0.0.34 ]]
+  [[ $(printf '%s\n' "$min_version" "$version" | LC_ALL=C sort -V | head -n 1) == "$min_version" ]]
 }
 
 has_action() {
@@ -136,6 +221,8 @@ setup_context() {
   done
   if (( ${#missing[@]} == 0 )); then
     write_plugin_config
+    context_ready=1
+    ok "Context-aware dictation is set up. To choose the apps that use it, right-click OSTT's microphone in the bar."
     return 0
   fi
   if [[ ! -f $ostt_config ]]; then
@@ -145,19 +232,22 @@ setup_context() {
 
   step "Context-aware dictation lets you choose what happens to your words in each app. An AI agent can tidy them up (Text cleanup), or also carry out spoken instructions such as \"reply saying I can't make it\" (Ghostwriter). You can let it see a screenshot of the app's window too, so it gets names and terms on screen right. Every other app keeps plain transcription."
   echo
-  confirm "Set up context-aware dictation?" || return 0
+  if ! confirm "Set up context-aware dictation?"; then
+    say "Skipped. To add it later, run this setup again from {{Setup > Defaults > Dictation > OSTT}}."
+    return 0
+  fi
 
   if ! jq -e 'any(.[]; .installed)' <<<"$agents" >/dev/null; then
     step "Context-aware dictation runs on an AI agent such as $(jq -r '[.[] | select(.error | not) | .name] | join(", ")' <<<"$agents"), and none of them is installed. Install and sign in to one, then run this setup again."
     return 0
   fi
-  step "Your dictation is processed by an AI agent you already use. It has to be signed in."
+  say "Your dictation is processed by an AI agent you already use. It has to be signed in."
   tool=$(jq -r '.[] | select(.installed) | "\(.name)\(if .images then "" else " (no screenshots)" end)\t\(.id)"' <<<"$agents" |
     gum choose --label-delimiter=$'\t' --header "Which agent should process your dictation?") || return 0
   name=$(jq -r --arg id "$tool" '.[] | select(.id == $id) | .name' <<<"$agents")
   # The program as found now, so dictation runs it even where PATH differs.
   path=$(jq -r --arg id "$tool" '.[] | select(.id == $id) | .path' <<<"$agents")
-  echo
+  ok "Agent: **$name**"
 
   if ! models=$(stdout_or_stderr ostt agent models "$tool"); then
     say "Could not list $name's models: $(ostt_error "$models")"
@@ -175,6 +265,7 @@ setup_context() {
     say "That is not a valid model name, so context-aware dictation was not set up."
     return 0
   fi
+  ok "Model: **$model**"
 
   # Append to a copy and let OSTT load it before replacing the real file, so
   # a config this cannot extend is left untouched. Every step is checked:
@@ -221,7 +312,8 @@ setup_context() {
     '[.[] | select(.id as $id | $ARGS.positional | index($id)) | .name] | join(" and ")' "${missing[@]}")
   local them=them
   (( ${#missing[@]} == 1 )) && them=it
-  step "Added $added to $shown_config. To choose the apps that use $them, right-click OSTT's microphone in the bar."
+  context_ready=1
+  ok "Added $added to {{$shown_config}}. To choose the apps that use $them, right-click OSTT's microphone in the bar."
   for id in "${existing[@]}"; do
     [[ " ${unsafe[*]} " == *" $id "* ]] && continue
     say "The setup uses the '$id' action you already had, as it is."
@@ -246,85 +338,221 @@ elif omarchy-hw-vulkan; then
   package=ostt-vulkan-bin
 fi
 
-if omarchy-cmd-missing ostt; then
-  if confirm "OSTT is not installed. Install it now ($package from the AUR)?"; then
-    omarchy-pkg-aur-add "$package"
-  else
-    exit 0
+# Files an OSTT package installs that no package owns, such as completions
+# from `sudo ostt completions install` or a binary copied by hand. pacman
+# refuses to install over them.
+stray_files() {
+  local file
+  for file in /usr/bin/ostt /usr/share/zsh/site-functions/_ostt \
+    /usr/share/bash-completion/completions/ostt /usr/share/fish/vendor_completions.d/ostt.fish; do
+    if [[ -e $file ]] && ! pacman -Qqo "$file" >/dev/null 2>&1; then
+      printf '%s\n' "$file"
+    fi
+  done
+}
+
+# Installs $package, replacing another OSTT package in the same transaction
+# (they conflict) so a failed download or build leaves the existing OSTT.
+install_ostt() {
+  local stray=()
+  mapfile -t stray < <(stray_files)
+  if (( ${#stray[@]} > 0 )); then
+    sudo -v -p "Your password, to install packages: " || return 1
+    say "Removing old OSTT files that no package owns, which would block the install: $(printf '{{%s}} ' "${stray[@]}")"
+    sudo rm -f -- "${stray[@]}" || return 1
   fi
-else
-  if ! ostt_current; then
-    version=$(ostt --version 2>/dev/null)
-    # The OSTT packages conflict with each other, so another one has to be
-    # removed before $package can go in.
-    installed=$(pacman -Qqo /usr/bin/ostt 2>/dev/null) || installed=""
-    # OSTT's install script puts ostt in ~/.local/bin, which can come before
-    # /usr/bin on PATH, so that copy has to go for the package to take over.
-    copy=$(command -v ostt)
-    if pacman -Qqo "$copy" >/dev/null 2>&1; then
-      copy=""
-    fi
-    replaced=()
-    if [[ $installed && $installed != "$package" ]]; then
-      replaced+=("the $installed package")
-    fi
-    if [[ $copy ]]; then
-      replaced+=("${copy/#$HOME/\~}")
-    fi
-    if (( ${#replaced[@]} == 0 )); then
-      step "Your OSTT (${version#ostt }) is older than 0.0.34, which keeps your dictations private and which context-aware dictation needs. Run 'omarchy update' to update it, then run this setup again to add context-aware dictation."
-    elif confirm "Your OSTT (${version#ostt }) is older than 0.0.34, which keeps your dictations private and which context-aware dictation needs. Replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with $package from the AUR? It updates with Omarchy."; then
-      if [[ $installed && $installed != "$package" ]]; then
-        # Replace the conflicting OSTT package atomically after building
-        # $package, so a failed download or build leaves the existing OSTT.
-        yay -S --noconfirm --needed --useask -- "$package"
-      fi
-      omarchy-pkg-aur-add "$package"
-      if [[ $copy ]]; then
-        rm -f "$copy"
-      fi
-      hash -r
-      # The daemon's service runs the ostt it was installed from, which may
-      # be gone now, and an already running daemon is still the old version.
-      if ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
-        ostt daemon install >/dev/null || true
-        systemctl --user restart ostt-daemon 2>/dev/null || true
-      fi
-    else
-      step "Context-aware dictation needs OSTT 0.0.34 or later. To add it later, update OSTT and run this setup again."
+  install_quietly "Installing $package from the AUR. Building it can take a minute…" \
+    yay -S --noconfirm --needed --useask -- "$package" || return 1
+  pacman -Q -- "$package" >/dev/null 2>&1
+}
+
+# Installs what ostt-dictate needs besides OSTT: ffmpeg records, Python reads
+# its settings, grim takes screenshots, and wtype is how OSTT pastes on
+# Wayland. Only the missing ones, so a complete system is not asked for a
+# password.
+install_helpers() {
+  local missing=() pkg
+  for pkg in ffmpeg python wtype grim; do
+    pacman -Q -- "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+  done
+  (( ${#missing[@]} == 0 )) && return 0
+  install_quietly "Installing ${missing[*]}…" omarchy-pkg-add "${missing[@]}"
+}
+
+# The models offered on first setup: a good default and two Whisper models for
+# languages Parakeet lacks or for less disk space. Any other is a `ostt model`
+# away. Label, tab, provider/model.
+models_offered=$'Parakeet Ultra   707 MB   fast and accurate, 25 European languages (recommended)\tparakeet/parakeet-ultra
+Whisper Small    466 MB   many languages, balanced\twhisper/small
+Whisper Base     142 MB   many languages, smallest download, less accurate\twhisper/base'
+
+# Lets the user pick one of $models_offered, downloads it with OSTT's progress
+# line and selects it. Offers another try if the download fails.
+choose_model() {
+  local choice label
+  say "Choose the speech model that turns your voice into text. It runs offline, on this computer, and is downloaded once."
+  say "You can switch to any other model later, local or cloud, with {{ostt model}}."
+  while true; do
+    echo
+    choice=$(gum choose --label-delimiter=$'\t' --header "Which speech model?" <<<"$models_offered") || return 1
+    [[ -n $choice ]] || return 1
+    label=$(awk -F'\t' -v id="$choice" '$2 == id { split($1, a, "  "); print a[1] }' <<<"$models_offered")
+    # OSTT shows the download's progress on stderr; its closing line on
+    # stdout only repeats it.
+    if ostt model local download "$choice" >/dev/null && ostt model select "$choice" >/dev/null; then
+      ok "Dictation will use **${label:-$choice}**."
+      return 0
     fi
     echo
-  fi
-fi
+    confirm "The model could not be downloaded. Try again?" || return 1
+  done
+}
 
-# ostt-dictate records with ffmpeg, reads its settings with Python and takes
-# screenshots with grim; OSTT pastes on Wayland with wtype.
-omarchy-pkg-add ffmpeg python wtype grim
+local_model() {
+  case $1 in
+    whisper/* | parakeet/* | local/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
-if ! current_model >/dev/null; then
-  step "Choose the model OSTT transcribes your speech with. Local models run offline on this computer; cloud models need an API key, which you can add with 'ostt auth login'."
+echo
+printf '%s%sOSTT dictation%s\n' "$accent" "$bold" "$reset"
+say "This sets up OSTT as your dictation: it installs OSTT, gets a speech model and makes OSTT the dictation used by Omarchy's dictation keys."
+
+section "OSTT"
+if omarchy-cmd-missing ostt; then
+  say "OSTT turns your speech into text. It is installed as **$package** from the AUR, and updates with Omarchy."
   echo
-  ostt model || true
+  if ! confirm "Install OSTT now?"; then
+    step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+    exit 0
+  fi
+  if ! install_ostt; then
+    failed "OSTT could not be installed."
+    exit 1
+  fi
+  hash -r
+  ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+elif ! ostt_current; then
+  version=$(ostt --version 2>/dev/null)
+  version=${version#ostt }
+  # Without the build suffix, e.g. 0.0.35 for 0.0.35-vulkan.
+  version=${version%%-*}
+  # Another OSTT package conflicts with $package and is replaced with it.
+  installed=$(pacman -Qqo /usr/bin/ostt 2>/dev/null) || installed=""
+  # OSTT's install script puts ostt in ~/.local/bin, which can come before
+  # /usr/bin on PATH, so that copy has to go for the package to take over.
+  copy=$(command -v ostt)
+  if pacman -Qqo "$copy" >/dev/null 2>&1; then
+    copy=""
+  fi
+  replaced=()
+  if [[ $installed && $installed != "$package" ]]; then
+    replaced+=("the {{$installed}} package")
+  fi
+  if [[ $copy ]]; then
+    replaced+=("{{${copy/#$HOME/\~}}}")
+  fi
+  if (( ${#replaced[@]} == 0 )); then
+    # $package itself, only older: update it in place.
+    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can update **$package** from the AUR."
+    echo
+    if ! confirm "Update OSTT now?"; then
+      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      exit 0
+    fi
+    if ! install_ostt; then
+      failed "OSTT could not be updated. Your current OSTT is still there."
+      exit 1
+    fi
+    hash -r
+    ok "Updated OSTT to $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+    # A running daemon is still the old version.
+    if local_model "$(current_model 2>/dev/null)" &&
+      ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+      systemctl --user restart ostt-daemon 2>/dev/null || true
+    fi
+  else
+    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
+    echo
+    if ! confirm "Replace your OSTT?"; then
+      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      exit 0
+    fi
+    if ! install_ostt; then
+      failed "OSTT could not be installed. Your old OSTT is still there."
+      exit 1
+    fi
+    if [[ $copy ]]; then
+      rm -f "$copy"
+    fi
+    hash -r
+    ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+    # The daemon's service runs the ostt it was installed from, which may be
+    # gone now, and a running daemon is still the old version. Only a local
+    # model uses it.
+    if local_model "$(current_model 2>/dev/null)" &&
+      ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+      ostt daemon install >/dev/null || true
+      systemctl --user restart ostt-daemon 2>/dev/null || true
+    fi
+  fi
+else
+  ok "OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //') is installed."
 fi
-if ! model=$(current_model); then
-  step "No transcription model is selected, so dictation was not switched to OSTT. Run 'ostt model', then select OSTT again in Setup > Defaults > Dictation."
+
+if ! install_helpers; then
+  failed "Could not install what dictation needs besides OSTT."
+  exit 1
+fi
+
+section "Speech model"
+if model=$(current_model); then
+  ok "Dictation will use your current model, **$model**."
+  say "Change it any time with {{ostt model}}."
+elif ! choose_model || ! model=$(current_model); then
+  step "No speech model was set up, so OSTT is not your dictation yet. Run this setup again from {{Setup > Defaults > Dictation > OSTT}}."
   exit 1
 fi
 
 # A local model loads on every dictation unless the daemon keeps it ready.
-case $model in
-  whisper/* | parakeet/* | local/*)
-    if ! ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
-      echo
-      if confirm "Keep $model loaded in the background so dictation starts instantly?"; then
-        ostt daemon install
-      fi
+if local_model "$model" && ! ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+  echo
+  if confirm "Keep the model loaded in the background, so dictation starts instantly?"; then
+    if daemon_out=$(ostt daemon install 2>&1); then
+      ok "The model stays loaded in the background."
+    else
+      failed "Could not keep the model loaded: $(ostt_error "$daemon_out")"
     fi
-    ;;
-esac
+  else
+    say "The model loads when you dictate. To keep it loaded later, run {{ostt daemon install}}."
+  fi
+fi
 
+context_ready=""
+section "Context-aware dictation"
 setup_context || step "Context-aware dictation was not set up."
 
 omarchy-dictation-use ostt
-hyprctl reload >/dev/null 2>&1 || true
+omarchy-restart-hyprctl >/dev/null 2>&1 || true
+
+# The finish: OSTT's logo, that setup is done, and the few things to know.
+# A row is a label and what it does; labels share a column.
+row() {
+  printf '%s%-14s%s%s\n' "$bold" "$1" "$reset" "$2"
+}
+summary=$(
+  printf '%s%s┏┓┏╋╋%s   %sOSTT dictation is ready%s\n' "$accent" "$bold" "$reset" "$bold" "$reset"
+  printf '%s%s┗┛┛┗┗%s   %sSetup is complete.%s\n\n' "$accent" "$bold" "$reset" "$muted" "$reset"
+  row "Dictate" "$(omarchy-i18n dictation.hint)"
+  row "Cancel" "Super + Ctrl + Alt + X"
+  [[ $context_ready ]] && row "Context" "Right-click the microphone in the bar"
+  row "Change model" "${accent}${bold}ostt model${reset}"
+)
+echo
+if [[ -t 1 ]]; then
+  gum style --border rounded --padding "1 2" ${BORDER_FOREGROUND:+--border-foreground "$BORDER_FOREGROUND"} "$summary"
+else
+  printf '%s\n' "$summary"
+fi
 omarchy-notification-send -g 󰍬 "OSTT dictation is ready" "$(omarchy-i18n dictation.hint) Cancel with Super + Ctrl + Alt + X." -t 10000

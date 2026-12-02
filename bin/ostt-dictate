@@ -575,7 +575,11 @@ status() {
     trap cleanup_status EXIT
     trap 'exit 0' INT TERM PIPE
     if command -v inotifywait >/dev/null; then
-      exec 7< <(inotifywait -q -m -e create,close_write,moved_to,delete \
+      # setpriv ends inotifywait with this script, even when the shell stops
+      # it with SIGKILL, so no watcher outlives its widget. delete_self wakes
+      # the loop when the plugin's uninstall removes $dir.
+      exec 7< <(exec setpriv --pdeathsig TERM -- inotifywait -q -m \
+        -e create,close_write,moved_to,delete,delete_self \
         --exclude '/(levels|lock|recorder\.log|transcript\.txt|processed\.txt|worker\.err|\.wait\.[0-9]+)$' \
         --format '%f' "$dir" 2>/dev/null)
       status_inotify_pid=$!
@@ -584,6 +588,11 @@ status() {
   fi
 
   while :; do
+    # The plugin was uninstalled (its runtime folder is gone): stop, so the
+    # widget checks again whether setup is needed.
+    if [[ $follow && ! -d $dir ]]; then
+      exit 0
+    fi
     read_state
     current=$REPLY
     act=""

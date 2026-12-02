@@ -70,5 +70,4 @@ BEGIN_MARK=$begin END_MARK=$end ENTRY=$entry awk '
 chmod --reference="$menu_target" "$temporary" 2>/dev/null || chmod 644 "$temporary"
 mv "$temporary" "$menu_target"
 
-echo "OSTT is now listed in Setup > Defaults > Dictation."
 exec "$repo/bin/omarchy-install-dictation-ostt"
