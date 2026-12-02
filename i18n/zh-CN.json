@@ -27,5 +27,9 @@
   "screenshot.noImages": "此操作的代理不接受图片。",
   "screenshot.description": "该操作还会看到听写开始时的窗口画面。",
   "media.label": "录音时暂停媒体",
-  "media.description": "说话时暂停正在播放的音乐和视频，结束后继续播放。"
+  "media.description": "说话时暂停正在播放的音乐和视频，结束后继续播放。",
+  "tooltip.update": "OSTT Dictation 有可用更新。右键点击以更新。",
+  "update.header": "更新",
+  "update.description": "OSTT Dictation 有新版本可用。更新时会先显示新内容，然后重启 shell 以加载新版本。",
+  "update.button": "更新"
 }

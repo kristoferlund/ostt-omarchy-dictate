@@ -486,6 +486,40 @@ transcribe() {
   deliver_text "$text" "$target"
 }
 
+# Prints "available" when the plugin's git checkout can be fast-forwarded to
+# a newer version, else "current". Fetches at most every 6 hours; the commit
+# it found is kept in between, so a check after an update needs no network.
+update_check() {
+  local repo cache stamp remote="" head
+  repo=$(dirname "$(dirname "$(realpath "$0")")")
+  if ! head=$(git -C "$repo" rev-parse HEAD 2>/dev/null); then
+    echo current
+    return 0
+  fi
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/ostt-dictate"
+  stamp="$cache/update-check"
+  if [[ -f $stamp && -z $(find "$stamp" -mmin +360 2>/dev/null) ]]; then
+    read -r remote <"$stamp" 2>/dev/null || remote=""
+  fi
+  if [[ ! $remote ]]; then
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -oBatchMode=yes" \
+      timeout -k 2 30 git -C "$repo" fetch --quiet origin HEAD 2>/dev/null; then
+      remote=$(git -C "$repo" rev-parse FETCH_HEAD 2>/dev/null) || remote=""
+    fi
+    if [[ $remote ]]; then
+      mkdir -p "$cache"
+      printf '%s\n' "$remote" >"$stamp"
+    fi
+  fi
+  # Only a version omarchy plugin update can move to: a fast-forward.
+  if [[ $remote && $remote != "$head" ]] &&
+    git -C "$repo" merge-base --is-ancestor "$head" "$remote" 2>/dev/null; then
+    echo available
+  else
+    echo current
+  fi
+}
+
 apps() {
   local clients workspaces mapped invalid actions error="" pause=true
   # Only what the menu needs: window titles, app classes and errors must not
@@ -666,6 +700,7 @@ case "${1:-}" in
   status) shift; status "$@" ;;
   levels) exec tail -n0 -F "$levels" 2>/dev/null ;;
   apps) apps ;;
+  update-check) update_check ;;
   map)
     shift
     if (( $# >= 1 )) && [[ -n $1 && $1 != - && $1 != --stdin ]]; then
@@ -678,5 +713,5 @@ case "${1:-}" in
   __transcribe) transcribe ;;
   __pause-media) shift; pause_media "$@" ;;
   __resume-media) resume_media ;;
-  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]>" >&2; exit 1 ;;
+  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]|update-check>" >&2; exit 1 ;;
 esac

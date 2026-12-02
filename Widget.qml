@@ -71,7 +71,10 @@ Panel {
   // Setup > Language. Messages from OSTT and ostt-dictate stay English.
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  visible: needsSetup || (phase !== "" && !(hideWhenIdle && !busy && !errorFresh))
+  // A newer version of the plugin can be installed (ostt-dictate update-check).
+  property bool updateAvailable: false
+
+  visible: needsSetup || (phase !== "" && (updateAvailable || !(hideWhenIdle && !busy && !errorFresh)))
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -111,6 +114,14 @@ Panel {
     setupLaunched.restart()
     var install = decodeURIComponent(String(Qt.resolvedUrl("install")).replace(/^file:\/\//, ""))
     Util.execArgv(["omarchy-launch-floating-terminal-with-presentation", Util.shellQuote(install)])
+  }
+
+  // Runs the plugin's update in Omarchy's floating terminal: what is new, then
+  // the update, new script links and a shell restart.
+  function update() {
+    root.close()
+    var script = decodeURIComponent(String(Qt.resolvedUrl("update")).replace(/^file:\/\//, ""))
+    Util.execArgv(["omarchy-launch-floating-terminal-with-presentation", Util.shellQuote(script)])
   }
 
   function loadApps(text) {
@@ -412,6 +423,29 @@ Panel {
     onTriggered: if (!root.needsSetup) follower.running = true
   }
 
+  // Looks for a newer version a minute after the shell starts, then every
+  // six hours; ostt-dictate goes to the network at most that often.
+  Process {
+    id: updateCheck
+    command: ["ostt-dictate", "update-check"]
+    stdout: SplitParser {
+      onRead: function(line) { root.updateAvailable = String(line).trim() === "available" }
+    }
+  }
+
+  Timer {
+    interval: 60000
+    running: !root.needsSetup
+    onTriggered: updateCheck.running = true
+  }
+
+  Timer {
+    interval: 6 * 60 * 60 * 1000
+    repeat: true
+    running: !root.needsSetup
+    onTriggered: updateCheck.running = true
+  }
+
   Timer {
     id: errorTimer
     interval: 15000
@@ -437,6 +471,7 @@ Panel {
       if (root.phase === "transcribing") return strings.t("tooltip.transcribing")
       if (root.phase === "processing") return strings.t("tooltip.processing")
       if (root.phase === "error") return strings.t("tooltip.failed").arg(root.errorText)
+      if (root.updateAvailable) return strings.t("tooltip.idle") + "\n" + strings.t("tooltip.update")
       return strings.t("tooltip.idle")
     }
     onPressed: function(b) {
@@ -454,6 +489,20 @@ Panel {
         else if (!clickCheck.running) clickCheck.running = true
       }
     }
+  }
+
+  // A small dot on the microphone while an update is available and nothing
+  // else is going on.
+  Rectangle {
+    visible: root.updateAvailable && !root.busy && !root.needsSetup
+    width: Style.space(6)
+    height: width
+    radius: width / 2
+    color: Commons.Color.accent
+    anchors.top: parent.top
+    anchors.right: parent.right
+    anchors.topMargin: Style.space(3)
+    anchors.rightMargin: Style.space(3)
   }
 
   KeyboardPanel {
@@ -519,6 +568,43 @@ Panel {
           }
 
           PanelSeparator {
+            foreground: root.barForeground
+          }
+
+          // Shown when a newer version of the plugin is available.
+          Column {
+            visible: root.updateAvailable
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: strings.t("update.header")
+              foreground: root.barForeground
+              fontFamily: root.barFontFamily
+            }
+
+            Text {
+              width: parent.width
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+              text: strings.t("update.description")
+              color: root.barForeground
+              opacity: 0.6
+              font.family: root.barFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Button {
+              text: strings.t("update.button")
+              bordered: true
+              foreground: root.barForeground
+              fontFamily: root.barFontFamily
+              onClicked: root.update()
+            }
+          }
+
+          PanelSeparator {
+            visible: root.updateAvailable
             foreground: root.barForeground
           }
 
