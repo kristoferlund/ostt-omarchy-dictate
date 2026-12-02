@@ -66,8 +66,9 @@ current_model() {
 }
 
 # The oldest OSTT dictation fully works with: 0.0.36 adds `ostt paste` and
-# `ostt model current`, which dictation and this setup rely on.
-min_version=0.0.36
+# `ostt model current`, which dictation and this setup rely on, and 0.0.37
+# `ostt process -`, so processing gets exactly the dictated text.
+min_version=0.0.37
 
 # True if OSTT is $min_version or later.
 ostt_current() {

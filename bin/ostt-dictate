@@ -425,6 +425,16 @@ transcribe_legacy() {
   esac
 }
 
+# True if the installed OSTT is version $1 or later.
+ostt_at_least() {
+  local version
+  version=$(ostt --version 2>/dev/null) || return 1
+  version=${version#ostt }
+  version=${version%%-*}
+  [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+  [[ $(printf '%s\n' "$1" "$version" | LC_ALL=C sort -V | head -n 1) == "$1" ]]
+}
+
 # The background half of stop: transcribe, optionally process, then paste if
 # focus stayed on the original window.
 transcribe() {
@@ -465,9 +475,13 @@ transcribe() {
   text=$raw_text
   if [[ $action ]]; then
     printf '%s\n' processing >"$phase_file"
+    # OSTT 0.0.37 takes the text on stdin, so exactly this transcript is
+    # processed. Older OSTT processes the newest history entry, which is this
+    # transcript unless another one was saved in between.
     local proc_args=(1 "$action")
+    ostt_at_least 0.0.37 && proc_args=(- "$action")
     [[ -f $context ]] && proc_args+=("--attach=$context")
-    if ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
+    if printf '%s' "$raw_text" | ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
       text=$(<"$out_file")
       rm -f "$context"
     else

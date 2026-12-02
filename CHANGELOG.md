@@ -18,11 +18,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - The setup's output is clearer: headings, commands and paths in the theme's accent color, a check mark for each finished step, the answers to its questions shown, and package installs behind a spinner with one password prompt (the full output goes to a log, whose end is shown if the install fails).
-- The setup requires OSTT 0.0.36, which brings `ostt paste` and `ostt model current`, and offers to update older versions.
+- The setup requires OSTT 0.0.37, which brings `ostt paste`, `ostt model current` and `ostt process -`, and offers to update older versions.
 - `ostt-dictate status --follow` now uses `inotifywait` with pure-bash process checks and a pure-bash fallback instead of polling forks, eliminating idle and recording fork storms.
 - Reduced `ostt-dictate start` latency by combining `dictate_config.py` startup reads, collapsing redundant `jq` invocations, and summoning the popup before pausing media players.
 
 ### Fixed
+
+- Processing a dictation (context-aware dictation) works on exactly the text just dictated: with OSTT 0.0.37 the transcript goes to `ostt process` on stdin. Before, OSTT processed its newest history entry, which could be a different transcription saved in between.
 
 - The setup removes OSTT files that no package owns (such as zsh completions from `sudo ostt completions install`), which made the package install fail with "exists in filesystem".
 - A setup that failed halfway no longer counts as done: the bar widget treats setup as finished only once OSTT is the selected dictation, and checks again when a click would start a dictation.
