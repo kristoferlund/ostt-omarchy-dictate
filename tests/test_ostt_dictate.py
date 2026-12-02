@@ -192,6 +192,10 @@ exit 0
         write_executable(os.path.join(self.stub_bin, "ostt"), """#!/bin/bash
 printf '%s\\n' "$*" >>"$STUB_STATE/ostt_calls.log"
 case "$1" in
+  --version)
+    echo "ostt $(cat "$STUB_STATE/ostt_version" 2>/dev/null || echo 0.0.36)"
+    exit 0
+    ;;
   model)
     rc=$(cat "$STUB_STATE/model_exit" 2>/dev/null || echo 0)
     if (( rc == 0 )); then
@@ -210,6 +214,7 @@ case "$1" in
       [[ -f $STUB_STATE/process_list.json ]] && cat "$STUB_STATE/process_list.json"
       exit 0
     fi
+    [[ ${2:-} == - ]] && cat >"$STUB_STATE/process_stdin"
     : >"$STUB_STATE/process_started"
     if [[ -f $STUB_STATE/process_sleep ]]; then
       sleep "$(cat "$STUB_STATE/process_sleep")" &
@@ -429,6 +434,29 @@ exit 1
             time.sleep(0.02)
         self.assertEqual(self.run_dictate("status").stdout.strip(), "processing")
         self.wait_for_status("idle")
+        self.assertEqual(self.read_state("paste.log"), "Polished words")
+
+    def _dictate_with_action(self):
+        with open(self.dictate_toml, "w", encoding="utf-8") as f:
+            f.write('[apps]\n"Slack" = { action = "ghostwriter", screenshot = false }\n')
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+    def test_processing_reads_the_transcript_on_stdin_with_ostt_0_0_37(self):
+        self.set_state("ostt_version", "0.0.37-vulkan")
+        self._dictate_with_action()
+        calls = self.read_state("ostt_calls.log") or ""
+        self.assertRegex(calls, r"(?m)^process - ghostwriter$")
+        self.assertEqual(self.read_state("process_stdin"), "Hello world")
+        self.assertEqual(self.read_state("paste.log"), "Polished words")
+
+    def test_processing_uses_the_newest_history_entry_before_ostt_0_0_37(self):
+        self.set_state("ostt_version", "0.0.36")
+        self._dictate_with_action()
+        calls = self.read_state("ostt_calls.log") or ""
+        self.assertRegex(calls, r"(?m)^process 1 ghostwriter$")
+        self.assertIsNone(self.read_state("process_stdin"))
         self.assertEqual(self.read_state("paste.log"), "Polished words")
 
     def test_status_follow_emits_transitions(self):
