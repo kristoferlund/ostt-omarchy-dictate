@@ -436,6 +436,8 @@ if omarchy-cmd-missing ostt; then
 elif ! ostt_current; then
   version=$(ostt --version 2>/dev/null)
   version=${version#ostt }
+  # Without the build suffix, e.g. 0.0.35 for 0.0.35-vulkan.
+  version=${version%%-*}
   # Another OSTT package conflicts with $package and is replaced with it.
   installed=$(pacman -Qqo /usr/bin/ostt 2>/dev/null) || installed=""
   # OSTT's install script puts ostt in ~/.local/bin, which can come before
@@ -452,31 +454,48 @@ elif ! ostt_current; then
     replaced+=("{{${copy/#$HOME/\~}}}")
   fi
   if (( ${#replaced[@]} == 0 )); then
-    say "Your OSTT is version $version. Dictation needs **$min_version** or later. Update it with {{omarchy update}}, then run this setup again."
-    exit 1
-  fi
-  say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
-  echo
-  if ! confirm "Replace your OSTT?"; then
-    step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
-    exit 0
-  fi
-  if ! install_ostt; then
-    failed "OSTT could not be installed. Your old OSTT is still there."
-    exit 1
-  fi
-  if [[ $copy ]]; then
-    rm -f "$copy"
-  fi
-  hash -r
-  ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."
-  # The daemon's service runs the ostt it was installed from, which may be
-  # gone now, and a running daemon is still the old version. Only a local
-  # model uses it.
-  if local_model "$(current_model 2>/dev/null)" &&
-    ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
-    ostt daemon install >/dev/null || true
-    systemctl --user restart ostt-daemon 2>/dev/null || true
+    # $package itself, only older: update it in place.
+    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can update **$package** from the AUR."
+    echo
+    if ! confirm "Update OSTT now?"; then
+      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      exit 0
+    fi
+    if ! install_ostt; then
+      failed "OSTT could not be updated. Your current OSTT is still there."
+      exit 1
+    fi
+    hash -r
+    ok "Updated OSTT to $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+    # A running daemon is still the old version.
+    if local_model "$(current_model 2>/dev/null)" &&
+      ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+      systemctl --user restart ostt-daemon 2>/dev/null || true
+    fi
+  else
+    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
+    echo
+    if ! confirm "Replace your OSTT?"; then
+      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      exit 0
+    fi
+    if ! install_ostt; then
+      failed "OSTT could not be installed. Your old OSTT is still there."
+      exit 1
+    fi
+    if [[ $copy ]]; then
+      rm -f "$copy"
+    fi
+    hash -r
+    ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+    # The daemon's service runs the ostt it was installed from, which may be
+    # gone now, and a running daemon is still the old version. Only a local
+    # model uses it.
+    if local_model "$(current_model 2>/dev/null)" &&
+      ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+      ostt daemon install >/dev/null || true
+      systemctl --user restart ostt-daemon 2>/dev/null || true
+    fi
   fi
 else
   ok "OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //') is installed."
