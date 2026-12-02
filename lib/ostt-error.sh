@@ -16,15 +16,41 @@ ostt_error() {
   printf '%s' "$error"
 }
 
+# The specific cause behind a wrapper error (such as exit-3 processing
+# failure): drops the first line of ostt_error and, when the next line ends
+# with a colon (e.g. "Agent 'claude' failed (exit code 1):"), joins the line
+# after it so the actual reason is not truncated off.
+ostt_cause() {
+  local full causes first second
+  full=$(ostt_error "$1")
+  causes=$(sed 1d <<<"$full")
+  if [[ $causes ]]; then
+    first=${causes%%$'\n'*}
+    if [[ $first == *: && $causes == *$'\n'* ]]; then
+      second=${causes#*$'\n'}
+      second=${second%%$'\n'*}
+      printf '%s %s' "$first" "$second"
+    else
+      printf '%s' "$first"
+    fi
+  elif [[ $full ]]; then
+    printf '%s' "${full%%$'\n'*}"
+  else
+    printf '%s' "${2:-}"
+  fi
+}
+
 # Runs a command and prints its output, or, if it fails, its error output
 # instead, with its exit status. Keeping the two apart keeps a warning on
 # stderr out of JSON on stdout.
-stdout_or_stderr() {
-  local errors output status
+stdout_or_stderr() (
+  local errors="" output status
+  trap '[[ $errors ]] && rm -f "$errors"' EXIT
+  trap '[[ $errors ]] && rm -f "$errors"; exit 130' INT
+  trap '[[ $errors ]] && rm -f "$errors"; exit 143' TERM
   errors=$(mktemp) || return 1
   output=$("$@" 2>"$errors")
   status=$?
   if (( status == 0 )); then printf '%s\n' "$output"; else cat "$errors"; fi
-  rm -f "$errors"
   return "$status"
-}
+)

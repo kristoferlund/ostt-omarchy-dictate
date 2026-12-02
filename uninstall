@@ -7,25 +7,39 @@ set -e
 
 repo=$(dirname "$(realpath "$0")")
 bin="$HOME/.local/bin"
-shortcuts="${XDG_CONFIG_HOME:-$HOME/.config}/ostt/shortcuts.lua"
-menu="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+shortcuts="$config_home/ostt/shortcuts.lua"
+menu="$config_home/omarchy/extensions/omarchy-menu.jsonc"
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp/ostt-dictate-$UID}/ostt-dictate"
 
 "$repo/bin/omarchy-remove-dictation-ostt"
 
 for script in "$repo"/bin/*; do
   target="$bin/${script##*/}"
-  [[ -L $target && $(readlink "$target") == "$script" ]] && rm "$target"
+  if [[ -L $target && $(readlink "$target") == "$script" ]]; then
+    rm "$target"
+  fi
 done
-[[ -L $shortcuts && $(readlink "$shortcuts") == "$repo/shortcuts.lua" ]] && rm "$shortcuts"
+if [[ -L $shortcuts && $(readlink "$shortcuts") == "$repo/shortcuts.lua" ]]; then
+  rm "$shortcuts"
+elif [[ -f $shortcuts && ! -L $shortcuts ]] && grep -q ostt-omarchy-dictate:managed "$shortcuts"; then
+  rm "$shortcuts"
+fi
 
 if [[ -f $menu ]]; then
-  temporary=$(mktemp "$menu.XXXXXX")
+  menu_target=$(realpath "$menu")
+  temporary=$(mktemp "$menu_target.XXXXXX")
   trap 'rm -f "$temporary"' EXIT
   awk '
     { line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line) }
     line == "// ostt-omarchy-dictate:begin" { skip = 1; next }
     skip && line == "// ostt-omarchy-dictate:end" { skip = 0; next }
     !skip { print }
-  ' "$menu" >"$temporary"
-  cat "$temporary" >"$menu"
+  ' "$menu_target" >"$temporary"
+  chmod --reference="$menu_target" "$temporary" 2>/dev/null || chmod 644 "$temporary"
+  mv "$temporary" "$menu_target"
+fi
+
+if [[ -d $runtime_dir && ! -L $runtime_dir && -O $runtime_dir ]]; then
+  rm -rf "$runtime_dir"
 fi

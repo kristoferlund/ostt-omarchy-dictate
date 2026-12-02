@@ -1,4 +1,4 @@
--- ostt-omarchy-dictate:managed - linked by ostt-omarchy-dictate's install script. Delete this
+-- ostt-omarchy-dictate:managed - installed by ostt-omarchy-dictate's install script. Delete this
 -- line to keep your own edits; the script then leaves the file alone.
 --
 -- Omarchy loads this file while OSTT is the selected dictation backend.

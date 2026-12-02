@@ -28,11 +28,31 @@ repo="$(dirname "$(realpath "$0")")/.."
 # shellcheck source=lib/ostt-error.sh
 source "$repo/lib/ostt-error.sh"
 
+tmp_cleanup=()
+cleanup_tmp() {
+  if (( ${#tmp_cleanup[@]} > 0 )); then
+    rm -rf "${tmp_cleanup[@]}"
+  fi
+}
+trap cleanup_tmp EXIT
+trap 'cleanup_tmp; exit 130' INT
+trap 'cleanup_tmp; exit 143' TERM
+
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 ostt_config="$config_home/ostt/ostt.toml"
 plugin_config="$config_home/ostt/dictate.toml"
 # How messages name the config, e.g. ~/.config/ostt/ostt.toml.
 shown_config=${ostt_config/#$HOME/\~}
+
+# Prints the selected provider/model, or fails if none is set (older OSTT
+# prints "No model selected." with exit 0).
+current_model() {
+  local m
+  m=$(ostt model current 2>/dev/null) || return 1
+  m=${m%%$'\n'*}
+  [[ -n $m && $m == */* ]] || return 1
+  printf '%s\n' "$m"
+}
 
 # True if OSTT is 0.0.34 or later: it keeps the history and recordings
 # private to you, and says which actions run on an agent that takes the
@@ -42,7 +62,8 @@ ostt_current() {
   version=$(ostt --version 2>/dev/null) || return 1
   version=${version#ostt }
   version=${version%%-*}
-  [[ $(printf '%s\n' 0.0.34 "$version" | sort -V | head -n 1) == 0.0.34 ]]
+  [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+  [[ $(printf '%s\n' 0.0.34 "$version" | LC_ALL=C sort -V | head -n 1) == 0.0.34 ]]
 }
 
 has_action() {
@@ -66,14 +87,15 @@ EOF
 
 # Fills an action template from actions/ for the chosen agent and model.
 fill_action() {
-  local text
+  local text tool model binary
   text=$(<"$repo/actions/$1.toml") || return 1
   # TOML basic strings escape \ and ".
-  local binary=${4//\\/\\\\}
-  binary=${binary//\"/\\\"}
+  tool=${2//\\/\\\\}; tool=${tool//\"/\\\"}
+  model=${3//\\/\\\\}; model=${model//\"/\\\"}
+  binary=${4//\\/\\\\}; binary=${binary//\"/\\\"}
   # Quoted replacements, so an & in them is not the matched text (bash 5.2).
-  text=${text//@TOOL@/"$2"}
-  text=${text//@MODEL@/"$3"}
+  text=${text//@TOOL@/"$tool"}
+  text=${text//@MODEL@/"$model"}
   text=${text//@BINARY@/"$binary"}
   printf '%s\n' "$text"
 }
@@ -83,7 +105,7 @@ fill_action() {
 # Never stops the rest of the setup: it is called in a condition, and each step
 # checks for failure.
 setup_context() {
-  local agents actions missing=() existing=() unsafe=() tool name path models model candidate target id added
+  local agents actions missing=() existing=() unsafe=() tool name path models model candidate target new_target id added
   if ! ostt_current; then
     step "Context-aware dictation needs a newer OSTT, so it was skipped. Update OSTT and run this setup again to add it."
     return 0
@@ -149,7 +171,7 @@ setup_context() {
   else
     model=$(gum filter --header "$header Type to filter." <<<"$models") || return 0
   fi
-  if [[ ! $model =~ ^[A-Za-z0-9._:/@-]+$ ]]; then
+  if [[ ! $model =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]]; then
     say "That is not a valid model name, so context-aware dictation was not set up."
     return 0
   fi
@@ -161,7 +183,8 @@ setup_context() {
     step "Could not create a temporary folder, so context-aware dictation was not set up."
     return 0
   fi
-  if ! { mkdir "$candidate/ostt" && cp "$ostt_config" "$candidate/ostt/ostt.toml" &&
+  tmp_cleanup+=("$candidate")
+  if ! { mkdir "$candidate/ostt" && (umask 077 && cp "$ostt_config" "$candidate/ostt/ostt.toml") &&
     (for id in "${missing[@]}"; do fill_action "$id" "$tool" "$model" "$path" || exit 1; done) \
       >>"$candidate/ostt/ostt.toml"; }; then
     rm -rf "$candidate"
@@ -179,9 +202,14 @@ setup_context() {
   # written and a symlinked config (dotfiles) stays a symlink.
   target=$(realpath "$ostt_config")
   # It can hold API keys, so only its owner can read it.
-  if ! { rm -f "$target.new" && (umask 077 && cp "$candidate/ostt/ostt.toml" "$target.new") &&
-    mv "$target.new" "$target"; }; then
-    rm -f "$target.new"
+  if ! new_target=$(umask 077 && mktemp "${target}.XXXXXX"); then
+    rm -rf "$candidate"
+    step "Could not write ${target/#$HOME/\~}, so it was left unchanged."
+    return 0
+  fi
+  tmp_cleanup+=("$new_target")
+  if ! { cat "$candidate/ostt/ostt.toml" >"$new_target" && mv "$new_target" "$target"; }; then
+    rm -f "$new_target"
     rm -rf "$candidate"
     step "Could not write ${target/#$HOME/\~}, so it was left unchanged."
     return 0
@@ -205,7 +233,7 @@ setup_context() {
 # it only when that toolkit is already installed.
 cuda_fits() {
   local caps
-  [[ $(pacman -Q cuda 2>/dev/null) =~ ^cuda\ ([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 13 )) || return 1
+  [[ $(pacman -Q cuda 2>/dev/null) =~ ^cuda\ ([0-9]+)\. ]] && (( BASH_REMATCH[1] == 13 )) || return 1
   caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null) && [[ $caps ]] || return 1
   awk '$1 < 7.5 { old = 1 } END { exit old }' <<<"$caps"
 }
@@ -247,7 +275,9 @@ else
       step "Your OSTT (${version#ostt }) is older than 0.0.34, which keeps your dictations private and which context-aware dictation needs. Run 'omarchy update' to update it, then run this setup again to add context-aware dictation."
     elif confirm "Your OSTT (${version#ostt }) is older than 0.0.34, which keeps your dictations private and which context-aware dictation needs. Replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with $package from the AUR? It updates with Omarchy."; then
       if [[ $installed && $installed != "$package" ]]; then
-        omarchy-pkg-drop "$installed"
+        # Replace the conflicting OSTT package atomically after building
+        # $package, so a failed download or build leaves the existing OSTT.
+        yay -S --noconfirm --needed --useask -- "$package"
       fi
       omarchy-pkg-aur-add "$package"
       if [[ $copy ]]; then
@@ -257,8 +287,8 @@ else
       # The daemon's service runs the ostt it was installed from, which may
       # be gone now, and an already running daemon is still the old version.
       if ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
-        ostt daemon install >/dev/null
-        systemctl --user restart ostt-daemon
+        ostt daemon install >/dev/null || true
+        systemctl --user restart ostt-daemon 2>/dev/null || true
       fi
     else
       step "Context-aware dictation needs OSTT 0.0.34 or later. To add it later, update OSTT and run this setup again."
@@ -271,19 +301,19 @@ fi
 # screenshots with grim; OSTT pastes on Wayland with wtype.
 omarchy-pkg-add ffmpeg python wtype grim
 
-if ! ostt model current >/dev/null 2>&1; then
+if ! current_model >/dev/null; then
   step "Choose the model OSTT transcribes your speech with. Local models run offline on this computer; cloud models need an API key, which you can add with 'ostt auth login'."
   echo
   ostt model || true
 fi
-if ! model=$(ostt model current 2>/dev/null); then
+if ! model=$(current_model); then
   step "No transcription model is selected, so dictation was not switched to OSTT. Run 'ostt model', then select OSTT again in Setup > Defaults > Dictation."
   exit 1
 fi
 
 # A local model loads on every dictation unless the daemon keeps it ready.
 case $model in
-  whisper/* | parakeet/*)
+  whisper/* | parakeet/* | local/*)
     if ! ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
       echo
       if confirm "Keep $model loaded in the background so dictation starts instantly?"; then
@@ -296,5 +326,5 @@ esac
 setup_context || step "Context-aware dictation was not set up."
 
 omarchy-dictation-use ostt
-hyprctl reload >/dev/null
+hyprctl reload >/dev/null 2>&1 || true
 omarchy-notification-send -g 󰍬 "OSTT dictation is ready" "$(omarchy-i18n dictation.hint) Cancel with Super + Ctrl + Alt + X." -t 10000

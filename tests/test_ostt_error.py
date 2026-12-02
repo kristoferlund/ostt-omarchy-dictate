@@ -1,7 +1,10 @@
 """Tests for lib/ostt-error.sh. Run with: python3 -m unittest discover tests"""
 
 import os
+import signal
 import subprocess
+import tempfile
+import time
 import unittest
 
 LIB = os.path.join(os.path.dirname(__file__), "..", "lib", "ostt-error.sh")
@@ -10,6 +13,13 @@ LIB = os.path.join(os.path.dirname(__file__), "..", "lib", "ostt-error.sh")
 def ostt_error(stderr, fallback=""):
     return subprocess.run(
         ["bash", "-c", 'source "$0"; ostt_error "$1" "$2"', LIB, stderr, fallback],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def ostt_cause(stderr, fallback=""):
+    return subprocess.run(
+        ["bash", "-c", 'source "$0"; ostt_cause "$1" "$2"', LIB, stderr, fallback],
         capture_output=True, text=True, check=True,
     ).stdout
 
@@ -50,6 +60,30 @@ class OsttError(unittest.TestCase):
     def test_a_long_error_is_cut(self):
         self.assertEqual(len(ostt_error("Error: " + "x" * 1000)), 401)
 
+    def test_ostt_cause_joins_agent_reason_after_colon(self):
+        stderr = (
+            "Error: Processing failed, so the transcription was output unprocessed\n"
+            "\n"
+            "Caused by:\n"
+            "    0: Agent 'claude' failed (exit code 1):\n"
+            "    1: Not logged in\n"
+        )
+        self.assertEqual(
+            ostt_cause(stderr, "Fallback"),
+            "Agent 'claude' failed (exit code 1): Not logged in",
+        )
+
+    def test_ostt_cause_keeps_single_cause_and_falls_back(self):
+        stderr = (
+            "Error: Processing failed, so the transcription was output unprocessed\n"
+            "\n"
+            "Caused by:\n"
+            "    Action timed out after 60s\n"
+        )
+        self.assertEqual(ostt_cause(stderr, "Fallback"), "Action timed out after 60s")
+        self.assertEqual(ostt_cause("Error: Only wrapper\n", "Fallback"), "Only wrapper")
+        self.assertEqual(ostt_cause("", "Fallback"), "Fallback")
+
 
 def stdout_or_stderr(script):
     result = subprocess.run(
@@ -68,6 +102,37 @@ class StdoutOrStderr(unittest.TestCase):
 
     def test_failure_is_stderr_with_the_status(self):
         self.assertEqual(stdout_or_stderr("echo partial; echo 'Error: bad' >&2; exit 2"), (2, "Error: bad\n"))
+
+    def test_cleans_up_temp_file_on_sigterm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "TMPDIR": tmp}
+            proc = subprocess.Popen(
+                ["bash", "-c", 'source "$0"; stdout_or_stderr bash -c "echo ready >&2; exec sleep 30"', LIB],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    files = os.listdir(tmp)
+                    if files and os.path.getsize(os.path.join(tmp, files[0])) > 0:
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(os.listdir(tmp), "expected mktemp file while command runs")
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=3)
+                # Wait for the subshell running the EXIT/TERM trap to finish.
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.02)
+            finally:
+                proc.stdout.close()
+                proc.stderr.close()
+            self.assertEqual(os.listdir(tmp), [])
 
 
 if __name__ == "__main__":
