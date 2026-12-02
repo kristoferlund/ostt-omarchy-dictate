@@ -4,40 +4,31 @@ All notable changes to OSTT Dictation for Omarchy are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version in `manifest.json` matches the latest release.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-02
 
 ### Added
 
-- Focus-safe pasting: dictation captures the focused Hyprland window at start and verifies it right before pasting via `ostt paste`. OSTT 0.0.34/0.0.35, which have no `ostt paste`, keep the single `ostt transcribe --paste` call, so their paste settings still apply. If focus changed during transcription or AI processing, the text is copied to the clipboard without overwriting it and a notification tells you.
-- Distinct `"processing"` phase across `ostt-dictate status`, the bar widget, and the recording popup (accented spinner and wave), plus a subtle action/screenshot badge on the recording pill when context-aware dictation is active.
-- The bar widget tells you when a new version of the plugin is available: a dot on the microphone, and an Update button when you right-click it. Updating shows what is new, updates the plugin, links any new scripts and restarts the shell, so the new version is fully loaded.
-- The setup offers three local speech models inline (Parakeet Ultra, recommended; Whisper Small; Whisper Base), downloads the chosen one with a progress line, and offers to try again if the download fails. It no longer opens the full `ostt model` picker, whose screen hid the setup's instructions. Other models, local or cloud, can be chosen later with `ostt model`.
-- The setup ends with a framed summary and OSTT's logo: dictation keys, the cancel key, where to choose context-aware apps, and how to change the model.
-- End-to-end integration tests for `ostt-dictate` and expanded CI lints (`luac -p`, `actions/*.toml` template validation, `manifest.json`/`CHANGELOG.md` version check, and `qmllint` syntax verification).
+- A simpler setup. It installs or updates OSTT, then offers three local speech models (Parakeet Ultra, recommended; Whisper Small; Whisper Base) and downloads the one you choose, showing its progress. You can switch to any other model, local or cloud, with `ostt model`. The setup ends with a summary of the keys.
+- Updates from the bar. A dot on the microphone means a new version is available: right-click it and choose Update. You see what is new, and the shell restarts so the new version is fully loaded.
+- Dictation pastes only into the window you started in. If you switch windows while it transcribes or processes, the text goes to the clipboard instead, and a notification tells you.
+- The popup and the bar show when an AI action is processing your words, and the popup shows which action is used and whether a screenshot goes with it.
 
 ### Changed
 
-- The setup's output is clearer: headings, commands and paths in the theme's accent color, a check mark for each finished step, the answers to its questions shown, and package installs behind a spinner with one password prompt (the full output goes to a log, whose end is shown if the install fails).
-- The setup requires OSTT 0.0.37, which brings `ostt paste`, `ostt model current` and `ostt process -`, and offers to update older versions.
-- `ostt-dictate status --follow` now uses `inotifywait` with pure-bash process checks and a pure-bash fallback instead of polling forks, eliminating idle and recording fork storms.
-- Reduced `ostt-dictate start` latency by combining `dictate_config.py` startup reads, collapsing redundant `jq` invocations, and summoning the popup before pausing media players.
+- Requires OSTT 0.0.37. The setup offers to install or update it.
+- The setup is calmer: packages install behind a spinner with one password prompt, and it shows only what needs your attention. If an install fails, it shows the end of the log and where the full log is.
+- Dictation starts faster, and the bar widget no longer starts processes while nothing is happening.
 
 ### Fixed
 
-- Processing a dictation (context-aware dictation) works on exactly the text just dictated: with OSTT 0.0.37 the transcript goes to `ostt process` on stdin. Before, OSTT processed its newest history entry, which could be a different transcription saved in between.
-
-- The setup removes OSTT files that no package owns (such as zsh completions from `sudo ostt completions install`), which made the package install fail with "exists in filesystem".
-- A setup that failed halfway no longer counts as done: the bar widget treats setup as finished only once OSTT is the selected dictation, and checks again when a click would start a dictation.
-- The status watcher exits when the plugin is uninstalled, and its `inotifywait` no longer outlives it, which left orphaned processes after each shell restart.
-- The setup restarts the OSTT daemon only for local models, and no longer prints systemd's output.
-- Setup and dictation start now verify that `ostt model current` returns a valid `provider/model` instead of only checking its exit code, preventing fresh setups and recordings from proceeding without a model selected.
-- App classes, window metadata, and OSTT errors are kept out of `/proc/<pid>/cmdline` in `ostt-dictate apps` and `ostt-dictate map`, and concurrent writes to `dictate.toml` are serialized with `flock`.
-- The focused window is re-verified immediately before taking a screenshot (and captured before pausing media), preventing a window switch from capturing an unintended app.
-- Fixed `ostt-dictate` lifecycle edge cases: empty `hyprctl monitors` output in `apps`, bounded PGID teardown on `cancel`, worker PID handoff races and lock FD leaks on `stop`, truncated exit-3 processing failure notifications, accidental short key taps (`< 0.2s`), and error state reporting on startup failures.
-- Installer and uninstall safety: `shortcuts.lua` is copied instead of symlinked, `cuda_fits` requires CUDA 13 specifically, `ostt_current` validates numeric versions, conflicting OSTT packages are replaced atomically, temporary `ostt.toml` copies and `ostt-error.sh` temp files are cleaned up via traps, `omarchy-menu.jsonc` uses `XDG_CONFIG_HOME` and atomic replacement, and `uninstall` cleans up the runtime directory.
-- Actions running on `prompt_in_args` agents (such as GitHub Copilot) are now marked unavailable with a clear reason in `ostt-dictate apps` and the bar widget card instead of being selectable.
-- Fixed the recording popup staying stuck on screen if its status process exits unexpectedly, and reset stale bars/phase when restarting dictation during the popup fade-out.
-- Fixed bar widget state bugs: gated the status follower on setup completion without duplicate 5-second timers, resolved the `mapProc` stderr/exit race and spawn-failure handling, skipped disabled options during keyboard navigation, guarded `root.bar` null references, and elided multi-line errors in the card header while keeping the full error in the tooltip.
+- Processing works on exactly the text you just dictated, even if another transcription is saved in the meantime.
+- The setup no longer fails when an old OSTT completion file is in the way ("exists in filesystem").
+- A setup that stopped halfway no longer counts as done: clicking the microphone opens it again.
+- Very short taps of the dictation key are ignored.
+- The recording popup no longer gets stuck on screen, and the bar no longer shows an old state after the plugin is updated or removed.
+- A screenshot is taken only of the window you dictate into, even if you switch windows as dictation starts.
+- Actions on an agent that gets your words as command-line arguments, which other users on the computer can read, are shown as unavailable instead of being offered.
+- App names, window details and errors are kept out of command-line arguments other users can read, and the setup and uninstall handle their files more safely.
 
 ## [0.1.3] - 2026-10-30
 
@@ -85,6 +76,7 @@ Initial release.
 - Actions on an agent that takes the prompt as a command-line argument, such as GitHub Copilot, are never run, since other users on the computer could read your words there. Apps set to one are dictated without it, with a notification.
 - `ostt-dictate`, the recorder behind the keys, popup and widget, with `status --json --follow` for other tools.
 
+[0.2.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.2.0
 [0.1.3]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.2
 [0.1.1]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.1
