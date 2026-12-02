@@ -39,13 +39,15 @@ fi
 
 from=$(version HEAD)
 to=$(version FETCH_HEAD)
+# Name the versions only when the number changes.
+[[ $to == "$from" ]] && to=""
 section "What's new${to:+ in ${from:+$from → }$to}"
 # The changelog entries added since this version, as the user reads them;
 # the commit subjects if there are none.
 news=$(git -C "$repo" diff HEAD FETCH_HEAD -- CHANGELOG.md | sed -n 's/^+- /- /p')
 [[ $news ]] || news=$(git -C "$repo" log --format='- %s' HEAD..FETCH_HEAD)
 while IFS= read -r item; do
-  say "${item#- }" | sed '1s/^/• /; 2,$s/^/  /'
+  say_width=78 say "${item#- }" | sed '1s/^/• /; 2,$s/^/  /'
 done <<<"$news"
 
 while true; do

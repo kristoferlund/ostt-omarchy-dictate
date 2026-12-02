@@ -33,8 +33,10 @@ fi
 # the theme's accent color. Spaces inside either are kept from wrapping.
 say() {
   local cols
+  # At most say_width (80 unless set) columns, e.g. less for indented text.
+  local max=${say_width:-80}
   cols=$(tput cols 2>/dev/null) || cols=80
-  (( cols > 80 )) && cols=80
+  (( cols > max )) && cols=$max
   awk '{
     out = ""; inside = 0
     for (i = 1; i <= length($0); i++) {
