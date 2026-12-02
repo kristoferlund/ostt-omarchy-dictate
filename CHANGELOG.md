@@ -10,15 +10,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Focus-safe pasting: dictation captures the focused Hyprland window at start and verifies it right before pasting via `ostt paste`. OSTT 0.0.34/0.0.35, which have no `ostt paste`, keep the single `ostt transcribe --paste` call, so their paste settings still apply. If focus changed during transcription or AI processing, the text is copied to the clipboard without overwriting it and a notification tells you.
 - Distinct `"processing"` phase across `ostt-dictate status`, the bar widget, and the recording popup (accented spinner and wave), plus a subtle action/screenshot badge on the recording pill when context-aware dictation is active.
+- The setup offers three local speech models inline (Parakeet Ultra, recommended; Whisper Small; Whisper Base), downloads the chosen one with a progress line, and offers to try again if the download fails. It no longer opens the full `ostt model` picker, whose screen hid the setup's instructions. Other models, local or cloud, can be chosen later with `ostt model`.
+- The setup ends with a framed summary and OSTT's logo: dictation keys, the cancel key, where to choose context-aware apps, and how to change the model.
 - End-to-end integration tests for `ostt-dictate` and expanded CI lints (`luac -p`, `actions/*.toml` template validation, `manifest.json`/`CHANGELOG.md` version check, and `qmllint` syntax verification).
 
 ### Changed
 
+- The setup's output is clearer: headings, commands and paths in the theme's accent color, a check mark for each finished step, the answers to its questions shown, and package installs behind a spinner with one password prompt (the full output goes to a log, whose end is shown if the install fails).
+- The setup requires OSTT 0.0.36, which brings `ostt paste` and `ostt model current`, and offers to update older versions.
 - `ostt-dictate status --follow` now uses `inotifywait` with pure-bash process checks and a pure-bash fallback instead of polling forks, eliminating idle and recording fork storms.
 - Reduced `ostt-dictate start` latency by combining `dictate_config.py` startup reads, collapsing redundant `jq` invocations, and summoning the popup before pausing media players.
 
 ### Fixed
 
+- The setup removes OSTT files that no package owns (such as zsh completions from `sudo ostt completions install`), which made the package install fail with "exists in filesystem".
+- A setup that failed halfway no longer counts as done: the bar widget treats setup as finished only once OSTT is the selected dictation, and checks again when a click would start a dictation.
+- The status watcher exits when the plugin is uninstalled, and its `inotifywait` no longer outlives it, which left orphaned processes after each shell restart.
+- The setup restarts the OSTT daemon only for local models, and no longer prints systemd's output.
 - Setup and dictation start now verify that `ostt model current` returns a valid `provider/model` instead of only checking its exit code, preventing fresh setups and recordings from proceeding without a model selected.
 - App classes, window metadata, and OSTT errors are kept out of `/proc/<pid>/cmdline` in `ostt-dictate apps` and `ostt-dictate map`, and concurrent writes to `dictate.toml` are serialized with `flock`.
 - The focused window is re-verified immediately before taking a screenshot (and captured before pausing media), preventing a window switch from capturing an unintended app.
