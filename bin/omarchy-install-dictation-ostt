@@ -91,6 +91,8 @@ install_quietly() {
   log=$(mktemp "${TMPDIR:-/tmp}/ostt-setup.XXXXXX") || return 1
   (while sleep 50; do sudo -n -v 2>/dev/null || exit 0; done) &
   keepalive=$!
+  # Single quotes: the inner bash expands $1 and $@.
+  # shellcheck disable=SC2016
   gum spin --title "$title" -- bash -c 'log=$1; shift; "$@" >"$log" 2>&1' _ "$log" "$@" || status=$?
   kill "$keepalive" 2>/dev/null || true
   wait "$keepalive" 2>/dev/null || true
