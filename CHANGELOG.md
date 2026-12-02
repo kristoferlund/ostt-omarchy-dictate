@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Focus-safe pasting: dictation captures the focused Hyprland window at start and verifies it right before pasting via `ostt paste`. OSTT 0.0.34/0.0.35, which have no `ostt paste`, keep the single `ostt transcribe --paste` call, so their paste settings still apply. If focus changed during transcription or AI processing, the text is copied to the clipboard without overwriting it and a notification tells you.
 - Distinct `"processing"` phase across `ostt-dictate status`, the bar widget, and the recording popup (accented spinner and wave), plus a subtle action/screenshot badge on the recording pill when context-aware dictation is active.
+- End-to-end integration tests for `ostt-dictate` and expanded CI lints (`luac -p`, `actions/*.toml` template validation, `manifest.json`/`CHANGELOG.md` version check, and `qmllint` syntax verification).
 
 ### Changed
 
