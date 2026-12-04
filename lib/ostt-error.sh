@@ -37,11 +37,11 @@ ostt_error() {
 
 # The specific cause behind a processing failure (from `ostt transcribe
 # --process` or `ostt process`): drops a leading "Processing failed..." wrapper
-# line if present and, when the next line ends with a colon (e.g.
-# "Agent 'claude' failed (exit code 1):"), joins the line after it so the
-# actual reason is not truncated off.
+# line if present and returns only the outer cause line (stripping any trailing
+# colon and never appending agent/bash stderr lines, which could leak private
+# output into notification command-line arguments).
 ostt_cause() {
-  local full causes first second
+  local full causes first
   full=$(ostt_error "$1")
   causes=$full
   if [[ $full == Processing\ failed*$'\n'* ]]; then
@@ -49,16 +49,45 @@ ostt_cause() {
   fi
   if [[ $causes ]]; then
     first=${causes%%$'\n'*}
-    if [[ $first == *: && $causes == *$'\n'* ]]; then
-      second=${causes#*$'\n'}
-      second=${second%%$'\n'*}
-      printf '%s %s' "$first" "$second"
+    if [[ $first == *: ]]; then
+      printf '%s. See ostt logs for details.' "${first%:}"
     else
       printf '%s' "$first"
     fi
   else
     printf '%s' "${2:-}"
   fi
+}
+
+# Sanitizes a single error line before passing it to notify-send argv so URLs
+# (which may carry query parameters or private tokens) and raw remote/agent
+# response bodies never appear in /proc/<pid>/cmdline.
+ostt_notify_safe() {
+  local line="${1%%$'\n'*}"
+  # Strip any URLs (http/https/ws/wss).
+  line=$(sed -E 's#(https?|wss?)://[^[:space:])"'"'"']+#[url redacted]#g' <<<"$line")
+  # Strip raw server/command/agent payloads after known prefixes.
+  case "$line" in
+    *"API validation error: "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+    *"API error (status "*"): "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+    *"HTTP transcription failed with status "*": "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+    *"external command failed with status "*": "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+    *"failed (exit code "*"): "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+    *"Command exited with status "*": "*)
+      line="${line%%: *}. See ostt logs for details."
+      ;;
+  esac
+  printf '%s' "$line"
 }
 
 # Runs a command and prints its output, or, if it fails, its error output

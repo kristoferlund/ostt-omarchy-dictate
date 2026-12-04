@@ -40,6 +40,13 @@ if [[ -f $menu ]]; then
   mv "$temporary" "$menu_target"
 fi
 
-if [[ -d $runtime_dir && ! -L $runtime_dir && -O $runtime_dir ]]; then
-  rm -rf "$runtime_dir"
+runtime_parent=${runtime_dir%/*}
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  if [[ -d $runtime_parent && -O $runtime_parent && -d $runtime_dir && ! -L $runtime_dir && -O $runtime_dir ]]; then
+    rm -rf "$runtime_dir"
+  fi
+else
+  if [[ -d $runtime_parent && ! -L $runtime_parent && -O $runtime_parent && -d $runtime_dir && ! -L $runtime_dir && -O $runtime_dir ]]; then
+    rm -rf "$runtime_dir"
+  fi
 fi

@@ -119,8 +119,9 @@ class Read(unittest.TestCase):
         )
         self.assertEqual(dc.lookup(self.path, "Slack"), ENTRY)
         self.assertEqual(dc.lookup(self.path, "Firefox"), {})
-        with self.assertRaisesRegex(dc.ConfigError, "Old"):
+        with self.assertRaises(dc.ConfigError) as ctx:
             dc.lookup(self.path, "Old")
+        self.assertNotIn("Old", str(ctx.exception))
 
     def test_a_missing_file_has_no_apps(self):
         self.assertEqual(
@@ -146,7 +147,8 @@ class Read(unittest.TestCase):
         self.assertFalse(bad["pause_media"])
         self.assertFalse(bad["live_typing"])
         self.assertEqual(bad["app"], {})
-        self.assertIn("Bad", bad["error"])
+        self.assertIn("not valid", bad["error"])
+        self.assertNotIn("Bad", bad["error"])
 
     # Which apps send screenshots to an agent is the user's own business, even
     # in a file an older setup left readable by others.

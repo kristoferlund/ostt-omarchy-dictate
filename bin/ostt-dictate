@@ -65,10 +65,11 @@ notify() {
 }
 
 # notify-send gets its text as arguments, which other users on the computer
-# can read, so an error from OSTT goes there as its first line only: below it,
-# a config error quotes the line it is on, which can hold an API key.
+# can read, so an error from OSTT goes there as its sanitized first line only:
+# below it, a config error quotes the line it is on (which can hold an API key),
+# and URLs or raw server/agent payloads must never reach /proc/<pid>/cmdline.
 first_line() {
-  printf '%s' "${1%%$'\n'*}"
+  ostt_notify_safe "$1"
 }
 
 fail() {
@@ -85,13 +86,21 @@ start_fail() {
 # The recording and screenshot are kept here, so it must be this user's alone.
 # Without XDG_RUNTIME_DIR it is in /tmp, where another user could have made
 # the parent first, and could swap the directory for one they can read.
-mkdir -p "$dir" 2>/dev/null
+# Validate/secure the parent BEFORE creating $dir inside it.
+dir_parent=${dir%/*}
 if [[ -z ${XDG_RUNTIME_DIR:-} ]]; then
-  [[ -d ${dir%/*} && ! -L ${dir%/*} && -O ${dir%/*} ]] ||
-    fail "${dir%/*} is not a directory of your own, so dictation does not keep recordings there."
+  if [[ ! -e $dir_parent && ! -L $dir_parent ]]; then
+    mkdir -m 700 "$dir_parent" 2>/dev/null || true
+  fi
+  [[ -d $dir_parent && ! -L $dir_parent && -O $dir_parent ]] ||
+    fail "$dir_parent is not a directory of your own, so dictation does not keep recordings there."
+  chmod 700 "$dir_parent" || fail "Could not make $dir_parent private."
 else
-  [[ -d ${dir%/*} && -O ${dir%/*} ]] ||
-    fail "${dir%/*} is not a directory of your own, so dictation does not keep recordings there."
+  [[ -d $dir_parent && -O $dir_parent ]] ||
+    fail "$dir_parent is not a directory of your own, so dictation does not keep recordings there."
+fi
+if [[ ! -e $dir && ! -L $dir ]]; then
+  mkdir -m 700 "$dir" 2>/dev/null || true
 fi
 [[ -d $dir && ! -L $dir && -O $dir ]] ||
   fail "$dir is not a directory of your own, so dictation does not keep recordings there."
@@ -205,7 +214,7 @@ pick_action() {
     return 0
   fi
   if [[ $act_err ]]; then
-    notify "Dictating without context" "$act_err"
+    notify "Dictating without context" "$(first_line "$act_err")"
     return 0
   fi
   # An agent that takes the prompt as a command-line argument, like GitHub
@@ -229,7 +238,7 @@ pick_action() {
           read -r geom
         } < <(jq -r '(.address // ""), (.class // ""), "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$now" 2>/dev/null)
       fi
-      if [[ -z $now || $now_class != "$class" || ( -n $addr && $now_addr != "$addr" ) ]]; then
+      if [[ -z $now || -z $addr || -z $now_addr || $now_addr != "$addr" || $now_class != "$class" ]]; then
         notify "Dictating without context" "The focused window changed before taking a screenshot."
         return 0
       elif ! timeout -k 1 5 grim -t jpeg -q 60 -g "$geom" "$context" 2>/dev/null; then
@@ -300,6 +309,7 @@ start() {
   fi
 
   rm -f "$error_file" "$audio" "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file" \
+    "$raw_file" "$out_file" "$err_file" \
     "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file" "$dir/recorder.log"
   : >"$levels"
 
@@ -478,27 +488,38 @@ cancel() {
     rm -f "$audio"
   fi
   rm -f "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file" \
+    "$raw_file" "$out_file" "$err_file" "$dir/recorder.log" \
     "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file"
 }
 
 paste_text() {
-  local text="$1" paste_err
+  local text="$1" proc_note="${2:-}" paste_err
   if ! paste_err=$(printf '%s' "$text" | timeout -k 1 10 ostt paste 2>&1 >/dev/null); then
-    printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null || true
-    notify "Could not paste — copied to clipboard" "$(first_line "$(ostt_error "$paste_err" "Paste failed.")")"
+    if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
+      notify "Dictation failed" "Could not paste and could not copy text to clipboard."
+      return 1
+    fi
+    if [[ -n $proc_note ]]; then
+      notify "Processing failed, copied to clipboard" "Could not paste. Paste with Ctrl+V."$'\n'"$proc_note"
+    else
+      notify "Could not paste — copied to clipboard" "$(first_line "$(ostt_error "$paste_err" "Paste failed.")")"
+    fi
     return 1
+  fi
+  if [[ -n $proc_note ]]; then
+    notify "Processing failed, pasted as heard" "$proc_note"
   fi
 }
 
 deliver_text() {
-  local text="$1" target="$2" now_addr=""
+  local text="$1" target="$2" proc_note="${3:-}" now_addr=""
   if [[ -n $target ]]; then
     now_addr=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null) || now_addr=""
   fi
   # Require a positive window match before pasting automatically so a private
   # transcript can never be pasted into an unverified or different window.
   if [[ -n $target && -n $now_addr && $now_addr == "$target" ]]; then
-    paste_text "$text"
+    paste_text "$text" "$proc_note"
     return $?
   fi
   if [[ -n $target && -n $now_addr ]]; then
@@ -506,14 +527,22 @@ deliver_text() {
       notify "Dictation failed" "Window changed and could not copy text to clipboard."
       return 1
     fi
-    notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
+    if [[ -n $proc_note ]]; then
+      notify "Processing failed, copied to clipboard" "Window changed. Switch back and paste with Ctrl+V."$'\n'"$proc_note"
+    else
+      notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
+    fi
     return 0
   fi
   if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
     notify "Dictation failed" "Could not verify active window and could not copy text to clipboard."
     return 1
   fi
-  notify "Could not verify active window — copied to clipboard" "Paste with Ctrl+V."
+  if [[ -n $proc_note ]]; then
+    notify "Processing failed, copied to clipboard" "Could not verify active window. Paste with Ctrl+V."$'\n'"$proc_note"
+  else
+    notify "Could not verify active window — copied to clipboard" "Paste with Ctrl+V."
+  fi
   return 0
 }
 
@@ -538,7 +567,7 @@ transcribe_legacy() {
       local again="ostt process 1 $action"
       [[ -f $context ]] && again+=" --attach $context"
       notify "Processing failed, copied as heard" \
-        "$(ostt_cause "$error" "The processing action failed.")"$'\n'"To process again: $again"
+        "$(first_line "$(ostt_cause "$error" "The processing action failed.")")"$'\n'"To process again: $again"
       ;;
     # Keep the files for a retry.
     *)
@@ -597,23 +626,23 @@ transcribe() {
   fi
 
   text=$raw_text
+  local proc_note=""
   if [[ $action ]]; then
     printf '%s\n' processing >"$phase_file"
     # OSTT 0.0.37 takes the text on stdin, so exactly this transcript is
     # processed. Older OSTT processes the newest history entry, which is this
     # transcript unless another one was saved in between.
-    local proc_args=(1 "$action")
-    ostt_at_least 0.0.37 && proc_args=(- "$action")
-    [[ -f $context ]] && proc_args+=("--attach=$context")
-    if printf '%s' "$raw_text" | ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
+    local proc_opts=() proc_pos=(1 "$action")
+    ostt_at_least 0.0.37 && proc_pos=(- "$action")
+    [[ -f $context ]] && proc_opts+=("--attach=$context")
+    if printf '%s' "$raw_text" | ostt process "${proc_opts[@]}" -- "${proc_pos[@]}" >"$out_file" 2>"$err_file"; then
       text=$(<"$out_file")
       rm -f "$context"
     else
       local proc_err again="ostt process 1 $action"
       [[ -f $context ]] && again+=" --attach $context"
       proc_err=$(cat "$err_file" 2>/dev/null)
-      notify "Processing failed, pasted as heard" \
-        "$(ostt_cause "$proc_err" "The processing action failed.")"$'\n'"To process again: $again"
+      proc_note="$(first_line "$(ostt_cause "$proc_err" "The processing action failed.")")"$'\n'"To process again: $again"
       text=$raw_text
     fi
   else
@@ -621,7 +650,7 @@ transcribe() {
   fi
 
   [[ -n $text ]] || return 0
-  deliver_text "$text" "$target"
+  deliver_text "$text" "$target" "$proc_note"
 }
 
 # Background session for streaming models: pipes 16 kHz mono s16le PCM from
@@ -640,7 +669,7 @@ stream_transcribe() {
   read -r target 2>/dev/null <"$target_file" || true
   read -r live_setting 2>/dev/null <"$live_typing_file" || true
 
-  local worker_args=(--target "$target" --result "$stream_result")
+  local worker_args=(--target="$target" --result="$stream_result")
   [[ $live_setting != false && -z $action ]] && worker_args+=(--live-typing)
   [[ -n $action ]] && worker_args+=(--has-action)
 
@@ -711,22 +740,21 @@ stream_transcribe() {
 
   if [[ $action ]]; then
     printf '%s\n' processing >"$phase_file"
-    local proc_args=(1 "$action") text="$final_text"
-    ostt_at_least 0.0.37 && proc_args=(- "$action")
-    [[ -f $context ]] && proc_args+=("--attach=$context")
-    if printf '%s' "$final_text" | ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
+    local proc_opts=() proc_pos=(1 "$action") text="$final_text" proc_note=""
+    ostt_at_least 0.0.37 && proc_pos=(- "$action")
+    [[ -f $context ]] && proc_opts+=("--attach=$context")
+    if printf '%s' "$final_text" | ostt process "${proc_opts[@]}" -- "${proc_pos[@]}" >"$out_file" 2>"$err_file"; then
       text=$(<"$out_file")
       rm -f "$context"
     else
       local proc_err again="ostt process 1 $action"
       [[ -f $context ]] && again+=" --attach $context"
       proc_err=$(cat "$err_file" 2>/dev/null)
-      notify "Processing failed, pasted as heard" \
-        "$(ostt_cause "$proc_err" "The processing action failed.")"$'\n'"To process again: $again"
+      proc_note="$(first_line "$(ostt_cause "$proc_err" "The processing action failed.")")"$'\n'"To process again: $again"
       text=$final_text
     fi
     [[ -n $text ]] || return 0
-    deliver_text "$text" "$target"
+    deliver_text "$text" "$target" "$proc_note"
     return $?
   fi
 
@@ -772,15 +800,20 @@ update_check() {
   stamp="$cache/update-check"
   if [[ -f $stamp && -z $(find "$stamp" -mmin +360 2>/dev/null) ]]; then
     read -r remote <"$stamp" 2>/dev/null || remote=""
+    [[ $remote =~ ^[0-9a-fA-F]{40,64}$ ]] || remote=""
   fi
   if [[ ! $remote ]]; then
     if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -oBatchMode=yes" \
       timeout -k 2 30 git -C "$repo" fetch --quiet origin HEAD 2>/dev/null; then
       remote=$(git -C "$repo" rev-parse FETCH_HEAD 2>/dev/null) || remote=""
+      [[ $remote =~ ^[0-9a-fA-F]{40,64}$ ]] || remote=""
     fi
     if [[ $remote ]]; then
-      mkdir -p "$cache"
-      printf '%s\n' "$remote" >"$stamp"
+      mkdir -m 700 -p "$cache"
+      local stamp_tmp=""
+      if stamp_tmp=$(mktemp "$cache/.update-check.XXXXXX" 2>/dev/null); then
+        printf '%s\n' "$remote" >"$stamp_tmp" && mv -f "$stamp_tmp" "$stamp" || rm -f "$stamp_tmp"
+      fi
     fi
   fi
   # Only a version omarchy plugin update can move to: a fast-forward.

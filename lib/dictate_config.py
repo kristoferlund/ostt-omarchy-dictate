@@ -88,7 +88,7 @@ def lookup(path, app):
     if value is None:
         return {}
     if (parsed := entry(value)) is None:
-        raise ConfigError(f"The entry for {app} in {path} is not valid; it must look like {EXAMPLE}")
+        raise ConfigError(f"An [apps] entry in {path} is not valid; it must look like {EXAMPLE}")
     return parsed
 
 
@@ -110,7 +110,7 @@ def start_info(path, app):
             "pause_media": pm,
             "live_typing": lt,
             "app": {},
-            "error": f"The entry for {app} in {path} is not valid; it must look like {EXAMPLE}",
+            "error": f"An [apps] entry in {path} is not valid; it must look like {EXAMPLE}",
         }
     return {"pause_media": pm, "live_typing": lt, "app": parsed, "error": ""}
 
@@ -225,7 +225,7 @@ def change(path, edit_text):
     """Applies edit_text to the file, replacing it in one rename."""
     target = os.path.realpath(path)
     parent = os.path.dirname(target) or "."
-    os.makedirs(parent, exist_ok=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     # Serialize concurrent writers with an exclusive flock on the parent dir
     # so no extra lock file is left behind in the config directory.
     dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)

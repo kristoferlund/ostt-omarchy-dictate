@@ -245,7 +245,15 @@ case "$1" in
       [[ -f $STUB_STATE/process_list.json ]] && cat "$STUB_STATE/process_list.json"
       exit 0
     fi
-    [[ ${2:-} == - ]] && cat >"$STUB_STATE/process_stdin"
+    shift
+    proc_first=""
+    for arg in "$@"; do
+      case "$arg" in
+        --attach=*|--) continue ;;
+        *) proc_first="$arg"; break ;;
+      esac
+    done
+    [[ $proc_first == - ]] && cat >"$STUB_STATE/process_stdin"
     : >"$STUB_STATE/process_started"
     if [[ -f $STUB_STATE/process_sleep ]]; then
       sleep "$(cat "$STUB_STATE/process_sleep")" &
@@ -487,10 +495,53 @@ exit 1
         self.assertEqual(self.read_state("paste.log"), "raw words")
         notify = self.read_state("notify.log") or ""
         self.assertIn("Processing failed, pasted as heard", notify)
-        self.assertIn("Agent 'claude' failed (exit code 1): Not logged in", notify)
+        self.assertIn("Agent 'claude' failed (exit code 1)", notify)
+        self.assertNotIn("Not logged in", notify)
         self.assertIn("ostt process 1 ghostwriter --attach", notify)
         # Screenshot kept for retry.
         self.assertTrue(os.path.exists(os.path.join(self.runtime, "ostt-dictate", "context.jpg")))
+
+    def test_processing_failure_with_window_change_emits_single_clipboard_notice(self):
+        with open(self.dictate_toml, "w", encoding="utf-8") as f:
+            f.write('[apps]\n"Slack" = { action = "ghostwriter", screenshot = false }\n')
+        self.set_state("transcribe_out", "raw words\n")
+        self.set_state("process_exit", "3")
+        self.set_state("process_err", "Error: Processing failed\n\nCaused by:\n    Action timed out after 60s\n")
+        self.set_state("switch_window_on_transcribe", json.dumps({
+            "address": "0x222", "class": "foot", "at": [0, 0], "size": [600, 400],
+        }))
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertIsNone(self.read_state("paste.log"))
+        self.assertEqual(self.read_state("wl_copy.log"), "raw words")
+        notify = self.read_state("notify.log") or ""
+        self.assertIn("Processing failed, copied to clipboard", notify)
+        self.assertNotIn("pasted as heard", notify)
+        self.assertEqual(notify.count("Processing failed"), 1)
+
+    def test_malformed_dictate_toml_entry_does_not_leak_window_class_to_notify(self):
+        self.set_state("active_window.json", json.dumps({
+            "address": "0x111", "class": "chrome-private.bank.example__-Default", "at": [0, 0], "size": [800, 600],
+        }))
+        with open(self.dictate_toml, "w", encoding="utf-8") as f:
+            f.write('[apps]\n"chrome-private.bank.example__-Default" = "bad"\n')
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        notify = self.read_state("notify.log") or ""
+        self.assertIn("Dictating without context", notify)
+        self.assertNotIn("chrome-private.bank.example", notify)
+
+    def test_cancel_cleans_up_temp_transcript_and_error_files(self):
+        runtime_dir = os.path.join(self.runtime, "ostt-dictate")
+        os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
+        leftovers = ["transcript.txt", "processed.txt", "worker.err", "recorder.log"]
+        for name in leftovers:
+            with open(os.path.join(runtime_dir, name), "w", encoding="utf-8") as f:
+                f.write("private text\n")
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        for name in leftovers:
+            self.assertFalse(os.path.exists(os.path.join(runtime_dir, name)), f"{name} should be removed on cancel")
 
     def test_processing_phase_and_success_paste(self):
         with open(self.dictate_toml, "w", encoding="utf-8") as f:
@@ -518,7 +569,7 @@ exit 1
         self.set_state("ostt_version", "0.0.37-vulkan")
         self._dictate_with_action()
         calls = self.read_state("ostt_calls.log") or ""
-        self.assertRegex(calls, r"(?m)^process - ghostwriter$")
+        self.assertRegex(calls, r"(?m)^process -- - ghostwriter$")
         self.assertEqual(self.read_state("process_stdin"), "Hello world")
         self.assertEqual(self.read_state("paste.log"), "Polished words")
 
@@ -526,7 +577,7 @@ exit 1
         self.set_state("ostt_version", "0.0.36")
         self._dictate_with_action()
         calls = self.read_state("ostt_calls.log") or ""
-        self.assertRegex(calls, r"(?m)^process 1 ghostwriter$")
+        self.assertRegex(calls, r"(?m)^process -- 1 ghostwriter$")
         self.assertIsNone(self.read_state("process_stdin"))
         self.assertEqual(self.read_state("paste.log"), "Polished words")
 

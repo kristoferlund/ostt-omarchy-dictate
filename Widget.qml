@@ -104,7 +104,7 @@ Panel {
   }
 
   function run(action) {
-    if (root.bar) root.bar.run("ostt-dictate " + action)
+    Util.execArgv(["ostt-dictate", action])
   }
 
   // Runs the plugin's install, then the setup, in Omarchy's floating
@@ -172,7 +172,8 @@ Panel {
     mapProc.lastExitCode = 0
     mapProc.errFinished = false
     mapProc.errText = ""
-    mapProc.pendingInput = input
+    mapProc.hasPendingInput = input !== null && input !== undefined
+    mapProc.pendingInput = mapProc.hasPendingInput ? String(input) : ""
     mapProc.command = command
     mapProc.running = true
   }
@@ -233,12 +234,12 @@ Panel {
 
   function togglePauseMedia() {
     if (root.changing) return
-    root.startMap(["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"], "")
+    root.startMap(["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"], null)
   }
 
   function toggleLiveTyping() {
     if (root.changing) return
-    root.startMap(["ostt-dictate", "live-typing", root.liveTyping ? "off" : "on"], "")
+    root.startMap(["ostt-dictate", "live-typing", root.liveTyping ? "off" : "on"], null)
   }
 
   // Keyboard navigation: every row, then the enabled options and switch of the
@@ -386,6 +387,7 @@ Panel {
   Process {
     id: mapProc
     property string pendingInput: ""
+    property bool hasPendingInput: false
     property bool exited: false
     property int lastExitCode: 0
     property bool errFinished: false
@@ -398,9 +400,10 @@ Panel {
     }
 
     onStarted: {
-      if (pendingInput !== "") {
+      if (hasPendingInput) {
         write(pendingInput + "\n")
         pendingInput = ""
+        hasPendingInput = false
       }
     }
     stderr: StdioCollector {
@@ -421,6 +424,7 @@ Panel {
     onRunningChanged: {
       if (!running && !exited) {
         pendingInput = ""
+        hasPendingInput = false
         root.mapError = strings.t("apps.saveFailed")
         appsProc.running = true
       }
