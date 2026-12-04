@@ -247,6 +247,68 @@ class StreamWorkerTests(unittest.TestCase):
         self.assertEqual(res["outcome"], "clipboard_focus_changed")
         self.assertEqual(res["deliver_text"], "Hello world again")
 
+    def test_focus_leave_and_return_mid_stream_pauses_then_catches_up_live(self):
+        typed_chunks = []
+        windows = iter(["0x111", "0x222", "0x222", "0x111", "0x111"])
+        lines = jsonl(
+            {"event": "partial", "committed": "First", "tentative": ""},
+            {"event": "partial", "committed": "First second", "tentative": ""},
+            {"event": "partial", "committed": "First second third", "tentative": ""},
+            {"event": "partial", "committed": "First second third fourth", "tentative": ""},
+            {"event": "final", "text": "First second third fourth."},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, "0x111"),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["First", " second third fourth", "."])
+        self.assertEqual(res["outcome"], "done")
+        self.assertEqual(res["typed"], "First second third fourth.")
+        self.assertFalse(res["focus_changed"])
+
+    def test_focus_leave_and_return_before_stop_types_remaining_suffix(self):
+        typed_chunks = []
+        windows = iter(["0x111", "0x222", "0x111"])
+        lines = jsonl(
+            {"event": "partial", "committed": "First", "tentative": ""},
+            {"event": "partial", "committed": "First second", "tentative": ""},
+            {"event": "final", "text": "First second third."},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, "0x111"),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["First", " second third."])
+        self.assertEqual(res["outcome"], "done")
+        self.assertEqual(res["typed"], "First second third.")
+        self.assertFalse(res["focus_changed"])
+
+    def test_focus_leave_before_first_chunk_and_return_mid_stream_catches_up(self):
+        typed_chunks = []
+        windows = iter(["0x222", "0x111", "0x111"])
+        lines = jsonl(
+            {"event": "partial", "committed": "First", "tentative": ""},
+            {"event": "partial", "committed": "First second", "tentative": ""},
+            {"event": "final", "text": "First second!"},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, "0x111"),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["First second", "!"])
+        self.assertEqual(res["outcome"], "done")
+        self.assertEqual(res["typed"], "First second!")
+        self.assertFalse(res["focus_changed"])
+
 
 if __name__ == "__main__":
     unittest.main()

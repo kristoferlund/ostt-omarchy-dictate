@@ -59,7 +59,7 @@ def type_delta_wtype(delta):
             input=delta.encode("utf-8"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=5,
+            timeout=15,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -125,7 +125,6 @@ def process_stream(
     """
     can_live = bool(live_typing and not has_action)
     typed = ""
-    focus_changed = False
     wtype_failed = False
     final_text = ""
     has_final = False
@@ -142,19 +141,20 @@ def process_stream(
             continue
         kind = event.get("event")
         if kind == "partial":
-            if can_live and not focus_changed and not wtype_failed:
+            if can_live and not wtype_failed:
                 # Hold back trailing whitespace until followed by a non-space
                 # character so punctuation inserted before a space still extends
                 # cleanly without stalling live typing.
                 committed = str(event.get("committed") or "").strip()
                 if committed and committed.startswith(typed) and len(committed) > len(typed):
-                    delta = committed[len(typed):]
-                    if not focus_matches(target, query_window=query_window):
-                        focus_changed = True
-                    elif not type_fn(delta):
-                        wtype_failed = True
-                    else:
-                        typed = committed
+                    # Pause typing while another window has focus, and catch up
+                    # automatically if focus returns to the original window.
+                    if focus_matches(target, query_window=query_window):
+                        delta = committed[len(typed):]
+                        if not type_fn(delta):
+                            wtype_failed = True
+                        else:
+                            typed = committed
         elif kind == "final":
             has_final = True
             final_text = str(event.get("text") or "")
@@ -165,7 +165,7 @@ def process_stream(
             "final_text": final_text,
             "has_final": has_final,
             "typed": typed,
-            "focus_changed": focus_changed,
+            "focus_changed": False,
             "wtype_failed": wtype_failed,
             "outcome": "done",
             "deliver_text": "",
@@ -184,21 +184,23 @@ def process_stream(
         }
 
     # Nothing was live-typed yet (live typing off, wtype failed on first chunk,
-    # focus changed before first chunk, or short utterance only emitted in final).
+    # another window was focused during partials, or short utterance only in final).
+    # ostt-dictate checks current focus before pasting vs. copying to clipboard.
     if not typed:
         return {
             "final_text": final_text,
             "has_final": has_final,
             "typed": "",
-            "focus_changed": focus_changed,
+            "focus_changed": False,
             "wtype_failed": wtype_failed,
             "outcome": "deliver",
             "deliver_text": final_text,
         }
 
-    # Some text was already live-typed. Check focus before wtype_failed so a
-    # window switch after an earlier wtype failure still copies the full text.
-    if focus_changed or not focus_matches(target, query_window=query_window):
+    # Some text was already live-typed. Check current focus before wtype_failed
+    # so finishing in a different window still copies the full text to clipboard,
+    # while returning to the original window finishes typing/pasting the suffix.
+    if not focus_matches(target, query_window=query_window):
         return {
             "final_text": final_text,
             "has_final": has_final,

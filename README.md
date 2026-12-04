@@ -82,9 +82,13 @@ When a streaming local model is selected in `ostt model`, OSTT streams audio
 live as you speak. With **Type while speaking** on (the default; toggle it in
 the widget's right-click menu or set `live_typing = false` in
 `~/.config/ostt/dictate.toml`), committed words are typed directly into the
-focused window via `wtype -` (re-checking focus before each chunk and falling
-back to `ostt paste` if `wtype` fails). Apps with a processing action always
-stream silently in the background so your words are processed before pasting.
+focused window via `wtype -`. Focus is re-checked before each chunk: if you
+switch to another window while speaking, live typing pauses so nothing leaks
+into the other app, then catches up automatically when you return to the
+original window (or copies the full transcript to the clipboard if you finish
+in a different window). If `wtype` fails, the plugin falls back to `ostt paste`.
+Apps with a processing action always stream silently in the background so your
+words are processed before pasting.
 
 A failed transcription keeps the recording, and the notification tells you how
 to retry it. If only the processing action fails, OSTT pastes your words as
