@@ -495,9 +495,13 @@ deliver_text() {
   if [[ -n $target ]]; then
     now_addr=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null) || now_addr=""
   fi
-  # An empty answer means the focus query failed (or nothing has focus):
-  # paste as before rather than report a window change that may not be real.
-  if [[ -n $target && -n $now_addr && $now_addr != "$target" ]]; then
+  # Require a positive window match before pasting automatically so a private
+  # transcript can never be pasted into an unverified or different window.
+  if [[ -n $target && -n $now_addr && $now_addr == "$target" ]]; then
+    paste_text "$text"
+    return $?
+  fi
+  if [[ -n $target && -n $now_addr ]]; then
     if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
       notify "Dictation failed" "Window changed and could not copy text to clipboard."
       return 1
@@ -505,25 +509,35 @@ deliver_text() {
     notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
     return 0
   fi
-  paste_text "$text"
+  if ! printf '%s' "$text" | timeout -k 1 3 wl-copy 2>/dev/null; then
+    notify "Dictation failed" "Could not verify active window and could not copy text to clipboard."
+    return 1
+  fi
+  notify "Could not verify active window — copied to clipboard" "Paste with Ctrl+V."
+  return 0
 }
 
-# Single-call path for OSTT without `ostt paste` (0.0.34/0.0.35).
+# Single-call path for OSTT without `ostt paste` (0.0.34/0.0.35). Because these
+# versions cannot check window focus after transcription before pasting, copy
+# to the clipboard instead of auto-pasting into an unverified window.
 transcribe_legacy() {
-  local action="$1" error status args=(--paste)
+  local action="$1" error status args=(-c)
   [[ $action ]] && args+=("--process=$action")
   [[ $action && -f $context ]] && args+=("--attach=$context")
   error=$(ostt transcribe "$audio" "${args[@]}" 2>&1 >/dev/null)
   status=$?
   case $status in
-    0) rm -f "$audio" "$context" "$error_file" ;;
-    # The action failed and ostt pasted the words unprocessed instead; they
+    0)
+      rm -f "$audio" "$context" "$error_file"
+      notify "Copied to clipboard" "Paste with Ctrl+V. Update OSTT for automatic paste."
+      ;;
+    # The action failed and ostt copied the words unprocessed instead; they
     # are in its history, so processing can be retried from there.
     3)
       rm -f "$audio" "$error_file"
       local again="ostt process 1 $action"
       [[ -f $context ]] && again+=" --attach $context"
-      notify "Processing failed, pasted as heard" \
+      notify "Processing failed, copied as heard" \
         "$(ostt_cause "$error" "The processing action failed.")"$'\n'"To process again: $again"
       ;;
     # Keep the files for a retry.
@@ -559,9 +573,8 @@ transcribe() {
   read -r action 2>/dev/null <"$action_file" || true
   read -r target 2>/dev/null <"$target_file" || true
 
-  # OSTT 0.0.34/0.0.35 have no `ostt paste`: let OSTT transcribe, process and
-  # paste in one call, so its paste settings still apply. These versions get
-  # no focus guard and no processing phase.
+  # OSTT 0.0.34/0.0.35 have no `ostt paste`, so we cannot verify window focus
+  # after transcription before pasting; copy to the clipboard in one call.
   if ! ostt paste --help >/dev/null 2>&1; then
     transcribe_legacy "$action"
     return
@@ -732,6 +745,14 @@ stream_transcribe() {
         return 1
       fi
       notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
+      return 0
+      ;;
+    clipboard_unverified_window)
+      if ! printf '%s' "$deliver" | timeout -k 1 3 wl-copy 2>/dev/null; then
+        notify "Dictation failed" "Could not verify active window and could not copy text to clipboard."
+        return 1
+      fi
+      notify "Could not verify active window — copied to clipboard" "Paste with Ctrl+V."
       return 0
       ;;
   esac

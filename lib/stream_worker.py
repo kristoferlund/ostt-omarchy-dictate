@@ -40,13 +40,11 @@ def active_window_address():
 
 
 def focus_matches(target, query_window=active_window_address):
-    """True unless target is known and the active window is confirmed different."""
+    """True only when target is known and matches the current active window."""
     if not target:
-        return True
-    now = query_window()
-    if now and now != target:
         return False
-    return True
+    now = query_window()
+    return bool(now) and now == target
 
 
 def type_delta_wtype(delta):
@@ -120,7 +118,7 @@ def process_stream(
       - `typed`: str (text already injected via `type_fn`)
       - `focus_changed`: bool
       - `wtype_failed`: bool
-      - `outcome`: "done" | "deliver" | "clipboard_focus_changed"
+      - `outcome`: "done" | "deliver" | "clipboard_focus_changed" | "clipboard_unverified_window"
       - `deliver_text`: str (text for bash to paste/deliver or copy on focus change)
     """
     can_live = bool(live_typing and not has_action)
@@ -197,10 +195,20 @@ def process_stream(
             "deliver_text": final_text,
         }
 
-    # Some text was already live-typed. Check current focus before wtype_failed
-    # so finishing in a different window still copies the full text to clipboard,
-    # while returning to the original window finishes typing/pasting the suffix.
-    if not focus_matches(target, query_window=query_window):
+    # Some text was already live-typed. Require a positive window match before
+    # typing or pasting the remaining suffix; otherwise copy the full text.
+    now = query_window() if target else ""
+    if not target or not now:
+        return {
+            "final_text": final_text,
+            "has_final": has_final,
+            "typed": typed,
+            "focus_changed": False,
+            "wtype_failed": wtype_failed,
+            "outcome": "clipboard_unverified_window",
+            "deliver_text": final_text,
+        }
+    if now != target:
         return {
             "final_text": final_text,
             "has_final": has_final,

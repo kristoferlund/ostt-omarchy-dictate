@@ -427,29 +427,42 @@ exit 1
         self.assertEqual(self.read_state("wl_copy.log"), "Hello world")
         self.assertIn("Window changed", self.read_state("notify.log") or "")
 
-    def test_legacy_ostt_without_paste_uses_single_transcribe_paste_call(self):
-        # OSTT 0.0.34/0.0.35 must paste through OSTT itself, so the user's
-        # [output.paste] settings (paste key, clipboard restore) still apply.
+    def test_legacy_ostt_without_paste_copies_to_clipboard_instead_of_pasting(self):
+        # OSTT 0.0.34/0.0.35 have no `ostt paste`, so we cannot verify window
+        # focus after transcription before pasting; copy to clipboard instead.
         self.set_state("paste_supported", "0")
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("stop").returncode, 0)
         self.wait_for_status("idle")
         calls = self.read_state("ostt_calls.log") or ""
-        self.assertRegex(calls, r"(?m)^transcribe \S+ --paste$")
+        self.assertRegex(calls, r"(?m)^transcribe \S+ -c$")
+        self.assertNotIn("--paste", calls)
         self.assertNotIn("process 1", calls)
         self.assertIsNone(self.read_state("paste.log"))
         self.assertIsNone(self.read_state("wl_copy.log"))
         self.assertIsNone(self.read_state("wtype.log"))
+        self.assertIn("Copied to clipboard", self.read_state("notify.log") or "")
 
-    def test_failed_focus_query_still_pastes(self):
-        # An empty answer from hyprctl is not a window change.
+    def test_failed_focus_query_copies_to_clipboard_instead_of_pasting(self):
+        # A failed/empty focus query at finish must fail closed and require an
+        # explicit paste rather than auto-pasting into an unverified window.
         self.set_state("switch_window_on_transcribe", "")
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("stop").returncode, 0)
         self.wait_for_status("idle")
-        self.assertEqual(self.read_state("paste.log"), "Hello world")
-        self.assertIsNone(self.read_state("wl_copy.log"))
-        self.assertNotIn("Window changed", self.read_state("notify.log") or "")
+        self.assertIsNone(self.read_state("paste.log"))
+        self.assertEqual(self.read_state("wl_copy.log"), "Hello world")
+        self.assertIn("Could not verify active window", self.read_state("notify.log") or "")
+
+    def test_missing_initial_target_copies_to_clipboard_instead_of_pasting(self):
+        # If the starting window could not be identified, do not auto-paste.
+        self.set_state("active_window.json", "")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertIsNone(self.read_state("paste.log"))
+        self.assertEqual(self.read_state("wl_copy.log"), "Hello world")
+        self.assertIn("Could not verify active window", self.read_state("notify.log") or "")
 
     def test_exit_3_processing_fallback_preserves_raw_paste_and_full_error(self):
         with open(self.dictate_toml, "w", encoding="utf-8") as f:

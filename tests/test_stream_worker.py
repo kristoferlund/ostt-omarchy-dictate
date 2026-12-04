@@ -309,6 +309,42 @@ class StreamWorkerTests(unittest.TestCase):
         self.assertEqual(res["typed"], "First second!")
         self.assertFalse(res["focus_changed"])
 
+    def test_missing_target_never_live_types_and_defers_to_clipboard(self):
+        typed_chunks = []
+        lines = jsonl(
+            {"event": "partial", "committed": "Secret", "tentative": ""},
+            {"event": "final", "text": "Secret text"},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="",
+            query_window=lambda: "0x111",
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, [])
+        self.assertEqual(res["outcome"], "deliver")
+        self.assertEqual(res["deliver_text"], "Secret text")
+
+    def test_failed_focus_query_at_final_copies_instead_of_typing_suffix(self):
+        typed_chunks = []
+        windows = iter(["0x111", ""])
+        lines = jsonl(
+            {"event": "partial", "committed": "First", "tentative": ""},
+            {"event": "final", "text": "First second"},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, ""),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["First"])
+        self.assertEqual(res["outcome"], "clipboard_unverified_window")
+        self.assertEqual(res["deliver_text"], "First second")
+        self.assertFalse(res["focus_changed"])
+
 
 if __name__ == "__main__":
     unittest.main()
