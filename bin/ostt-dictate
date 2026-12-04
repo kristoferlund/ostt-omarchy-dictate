@@ -15,12 +15,15 @@
 #   ostt-dictate levels   follow the input level while recording
 #   ostt-dictate apps     JSON: processing actions, the apps on visible
 #                         workspaces or in the config with their settings,
-#                         and pauseMedia
+#                         pauseMedia, and liveTyping
 #   ostt-dictate map (<class>|-|--stdin) [<action> [--screenshot]]
 #                         set an app's action; no action clears it
 #   ostt-dictate pause-media [on|off]
 #                         whether recording pauses media players; on unless
 #                         pause_media = false in the config
+#   ostt-dictate live-typing [on|off]
+#                         whether streaming models type live into the focused
+#                         window; on unless live_typing = false in the config
 
 set -u
 # Recordings, screenshots and errors are readable only by you.
@@ -41,6 +44,10 @@ raw_file="$dir/transcript.txt"
 out_file="$dir/processed.txt"
 err_file="$dir/worker.err"
 paused="$dir/paused"
+stream_mode="$dir/stream.mode"
+stream_ready="$dir/stream.ready"
+stream_result="$dir/stream-result.json"
+live_typing_file="$dir/live_typing"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/ostt/dictate.toml"
 
 lib="$(dirname "$(readlink -f "$0")")/../lib"
@@ -111,6 +118,12 @@ read_state() {
   if recording; then
     REPLY=recording
   elif transcribing; then
+    # While a streaming session is still starting ffmpeg (before $stream_ready),
+    # avoid flashing `transcribing` before recording begins.
+    if [[ -f $stream_mode && ! -f $stream_ready && ! -s $phase_file ]]; then
+      REPLY=idle
+      return 0
+    fi
     local phase=""
     read -r phase 2>/dev/null <"$phase_file" || true
     if [[ $phase == processing ]]; then
@@ -231,10 +244,17 @@ pick_action() {
   printf '%s\n' "${act_name:-$action}" >"$action_name_file"
 }
 
-# Sends SIGINT so ffmpeg finishes the WAV header, and waits for it.
+# Sends SIGINT so ffmpeg finishes the WAV header (or closes the stream pipe), and waits for it.
 stop_recorder() {
-  local pid
-  pid=$(cat "$recorder_pid")
+  local pid=""
+  read -r pid 2>/dev/null <"$recorder_pid" || {
+    rm -f "$recorder_pid"
+    return 0
+  }
+  if [[ ! $pid =~ ^[0-9]+$ ]]; then
+    rm -f "$recorder_pid"
+    return 0
+  fi
   kill -INT "$pid" 2>/dev/null
   for _ in {1..40}; do
     recording || break
@@ -249,35 +269,57 @@ start() {
   transcribing && fail "Still transcribing the previous dictation."
   command -v ostt >/dev/null || start_fail "OSTT is not installed."
   # A missing model, or a broken config, fails at the key press, not after
-  # speaking. Check both exit code and provider/model format (older OSTT
-  # prints "No model selected." with exit 0).
-  local model
-  if ! model=$(stdout_or_stderr timeout -k 1 3 ostt model current); then
-    start_fail "$(ostt_error "$model" "No transcription model is selected. Run 'ostt model'.")"
+  # speaking. Prefer `ostt model current --format json` so we also learn
+  # whether the model supports streaming in one call; fall back to plain
+  # `ostt model current` for older OSTT releases.
+  local model="" model_out="" model_rc=0 model_streaming=false use_stream=false
+  if model_out=$(stdout_or_stderr timeout -k 1 3 ostt model current --format json); then
+    if jq -e 'type == "object" and (.model | type == "string")' <<<"$model_out" >/dev/null 2>&1; then
+      model=$(jq -r '.model' <<<"$model_out")
+      model_streaming=$(jq -r '.streaming == true' <<<"$model_out")
+    else
+      model=$(first_line "$model_out")
+    fi
+  else
+    model_rc=$?
+    if (( model_rc == 2 )); then
+      if ! model_out=$(stdout_or_stderr timeout -k 1 3 ostt model current); then
+        start_fail "$(ostt_error "$model_out" "No transcription model is selected. Run 'ostt model'.")"
+      fi
+      model=$(first_line "$model_out")
+    else
+      start_fail "$(ostt_error "$model_out" "No transcription model is selected. Run 'ostt model'.")"
+    fi
   fi
-  model=$(first_line "$model")
   if [[ -z $model || $model != */* ]]; then
     start_fail "No transcription model is selected. Run 'ostt model'."
   fi
-
-  rm -f "$error_file" "$audio" "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file"
-  : >"$levels"
-  # One capture: 16 kHz mono WAV for OSTT, and the RMS level every 50 ms for
-  # the popup's meter.
-  setsid ffmpeg -nostdin -hide_banner -loglevel error -f pulse -i default -filter_complex \
-    "[0:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,asplit[rec][meter];[meter]asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file=${levels}[out]" \
-    -map "[rec]" -c:a pcm_s16le "$audio" -map "[out]" -f null - \
-    </dev/null >/dev/null 2>"$dir/recorder.log" 8>&- &
-  echo $! >"$recorder_pid"
-  sleep 0.1
-  if ! recording; then
-    rm -f "$recorder_pid"
-    start_fail "Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
+  if [[ $model_streaming == true ]] &&
+    timeout -k 1 2 ostt transcribe --help 2>/dev/null | grep -q -- '--stream'; then
+    use_stream=true
   fi
 
-  # Capture the active window address (to guard paste against focus changes)
-  # and class (for per-app actions) once, before pausing media or summoning
-  # the popup.
+  rm -f "$error_file" "$audio" "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file" \
+    "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file" "$dir/recorder.log"
+  : >"$levels"
+
+  if [[ $use_stream != true ]]; then
+    # Batch mode: start capture immediately into 16 kHz mono WAV + 50 ms RMS meter.
+    setsid ffmpeg -nostdin -hide_banner -loglevel error -f pulse -i default -filter_complex \
+      "[0:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,asplit[rec][meter];[meter]asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file=${levels}[out]" \
+      -map "[rec]" -c:a pcm_s16le "$audio" -map "[out]" -f null - \
+      </dev/null >/dev/null 2>"$dir/recorder.log" 8>&- &
+    echo $! >"$recorder_pid"
+    sleep 0.1
+    if ! recording; then
+      rm -f "$recorder_pid"
+      start_fail "Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
+    fi
+  fi
+
+  # Capture the active window address (to guard paste/typing against focus
+  # changes) and class (for per-app actions) once, before pausing media or
+  # summoning the popup.
   local win="" addr="" class=""
   win=$(timeout -k 1 2 hyprctl activewindow -j 2>/dev/null) || win=""
   if [[ $win ]]; then
@@ -288,15 +330,16 @@ start() {
   fi
   [[ $addr ]] && printf '%s\n' "$addr" >"$target_file"
 
-  local should_pause=true action="" want_shot=false cfg_err="" info
+  local should_pause=true should_live_typing=true action="" want_shot=false cfg_err="" info
   if [[ -f $config ]]; then
     if info=$(config_tool start-info "$config" <<<"$class" 2>&1); then
       {
         read -r should_pause
+        read -r should_live_typing
         read -r action
         read -r want_shot
         read -r cfg_err
-      } < <(jq -r '(if .pause_media == false then false else true end), (.app.action // ""), (.app.screenshot == true), (.error // "")' <<<"$info" 2>/dev/null)
+      } < <(jq -r '(if .pause_media == false then false else true end), (if .live_typing == false then false else true end), (.app.action // ""), (.app.screenshot == true), (.error // "")' <<<"$info" 2>/dev/null)
     else
       cfg_err=$(first_line "${info:-Could not read $config.}")
     fi
@@ -305,6 +348,55 @@ start() {
     notify "Dictating without context" "$(first_line "$cfg_err")"
   elif [[ $action ]]; then
     pick_action "$action" "$want_shot" "$addr" "$class"
+  fi
+
+  if [[ $use_stream == true ]]; then
+    printf '%s\n' "$should_live_typing" >"$live_typing_file"
+    date +%s%3N >"$stream_mode"
+    local spid
+    setsid "$0" __stream </dev/null >/dev/null 2>&1 8>&- &
+    spid=$!
+    echo "$spid" >"$worker_pid"
+    # Wait briefly for ffmpeg to start inside the streaming session (or for an
+    # immediate startup failure), then settle like batch mode so a mic open
+    # failure (~30-80ms) is caught here instead of after summoning the popup.
+    for _ in {1..40}; do
+      recording && break
+      kill -0 "$spid" 2>/dev/null || break
+      sleep 0.025
+    done
+    recording && sleep 0.1
+    if ! recording; then
+      # Give __stream a brief chance to finish recording ostt's error into
+      # $error_file (since ffmpeg already exited) before stopping the group so a
+      # slow-starting __stream cannot outlive startup failure.
+      for _ in {1..15}; do
+        kill -0 "$spid" 2>/dev/null || break
+        sleep 0.02
+      done
+      if kill -0 -- "-$spid" 2>/dev/null; then
+        kill -TERM -- "-$spid" 2>/dev/null
+        for _ in {1..20}; do
+          kill -0 -- "-$spid" 2>/dev/null || break
+          sleep 0.05
+        done
+        kill -0 -- "-$spid" 2>/dev/null && kill -KILL -- "-$spid" 2>/dev/null
+      fi
+      # Prefer $error_file (stream_transcribe already substitutes recorder.log
+      # when ostt failed only because ffmpeg sent no PCM) so a fast ostt error
+      # is not masked by ffmpeg's "Broken pipe" log.
+      local rec_err=""
+      if [[ -s $error_file ]]; then
+        rec_err=$(cat "$error_file" 2>/dev/null)
+      elif [[ -s $dir/recorder.log ]]; then
+        rec_err="Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
+      else
+        rec_err="Could not start streaming dictation."
+      fi
+      rm -f "$recorder_pid" "$worker_pid" "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file" "$phase_file" "$target_file" "$action_file" "$action_name_file" "$context"
+      start_fail "$rec_err"
+    fi
+    : >"$stream_ready"
   fi
 
   # Show the recording popup promptly (after any screenshot, before media pause).
@@ -316,6 +408,16 @@ start() {
 
 stop() {
   recording || return 0
+  if [[ -f $stream_mode ]]; then
+    # Streaming mode: __stream already owns $worker_pid. Mark phase so status
+    # moves smoothly from recording -> transcribing once ffmpeg exits and
+    # closes the pipe (triggering `ostt transcribe - --stream` finalization).
+    printf '%s\n' transcribing >"$phase_file"
+    stop_recorder
+    timeout -k 1 2 "$0" __resume-media 8>&-
+    return 0
+  fi
+
   # Transcribing from before the recorder stops, so status never reports
   # idle in between and closes the popup: this process stands in for the
   # worker until it writes its own PID.
@@ -350,24 +452,33 @@ stop() {
 }
 
 cancel() {
-  if recording; then
+  local was_recording=false
+  recording && was_recording=true
+  if [[ -f $stream_mode ]] || transcribing; then
+    if transcribing; then
+      local wpid
+      wpid=$(cat "$worker_pid" 2>/dev/null)
+      if [[ $wpid =~ ^[0-9]+$ ]]; then
+        kill -TERM -- "-$wpid" 2>/dev/null
+        for _ in {1..40}; do
+          kill -0 -- "-$wpid" 2>/dev/null || break
+          sleep 0.05
+        done
+        kill -0 -- "-$wpid" 2>/dev/null && kill -KILL -- "-$wpid" 2>/dev/null
+      fi
+    fi
+    recording && stop_recorder
+    if [[ $was_recording == true ]]; then
+      timeout -k 1 2 "$0" __resume-media 8>&-
+    fi
+    rm -f "$worker_pid" "$recorder_pid" "$audio"
+  elif [[ $was_recording == true ]]; then
     stop_recorder
     timeout -k 1 2 "$0" __resume-media 8>&-
     rm -f "$audio"
-  elif transcribing; then
-    local wpid
-    wpid=$(cat "$worker_pid" 2>/dev/null)
-    if [[ $wpid =~ ^[0-9]+$ ]]; then
-      kill -TERM -- "-$wpid" 2>/dev/null
-      for _ in {1..40}; do
-        kill -0 -- "-$wpid" 2>/dev/null || break
-        sleep 0.05
-      done
-      kill -0 -- "-$wpid" 2>/dev/null && kill -KILL -- "-$wpid" 2>/dev/null
-    fi
-    rm -f "$worker_pid" "$audio"
   fi
-  rm -f "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file"
+  rm -f "$context" "$action_file" "$action_name_file" "$target_file" "$phase_file" \
+    "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file"
 }
 
 paste_text() {
@@ -500,6 +611,132 @@ transcribe() {
   deliver_text "$text" "$target"
 }
 
+# Background session for streaming models: pipes 16 kHz mono s16le PCM from
+# ffmpeg straight into `ostt transcribe - --stream --format jsonl` and feeds
+# JSONL events to lib/stream_worker.py (live-typing committed deltas when
+# enabled and no processing action is set), then runs any processing action
+# and final delivery on stop.
+stream_transcribe() {
+  printf '%s\n' "$$" >"$worker_pid"
+  trap 'rm -f "$raw_file" "$out_file" "$err_file" "$worker_pid" "$recorder_pid" "$phase_file" "$action_file" "$action_name_file" "$target_file" "$stream_mode" "$stream_ready" "$stream_result" "$live_typing_file"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+
+  local action="" target="" live_setting="true"
+  read -r action 2>/dev/null <"$action_file" || true
+  read -r target 2>/dev/null <"$target_file" || true
+  read -r live_setting 2>/dev/null <"$live_typing_file" || true
+
+  local worker_args=(--target "$target" --result "$stream_result")
+  [[ $live_setting != false && -z $action ]] && worker_args+=(--live-typing)
+  [[ -n $action ]] && worker_args+=(--has-action)
+
+  local pipe_rc=() ostt_rc=0 worker_rc=0
+  (
+    echo "$BASHPID" >"$recorder_pid"
+    exec ffmpeg -nostdin -hide_banner -loglevel error -f pulse -i default -filter_complex \
+      "[0:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,asplit[rec][meter];[meter]asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file=${levels}[out]" \
+      -map "[rec]" -f s16le -c:a pcm_s16le pipe:1 -map "[out]" -f null - \
+      </dev/null 2>"$dir/recorder.log"
+  ) | (
+    exec ostt transcribe - --stream --format jsonl 2>"$err_file"
+  ) | python3 "$lib/stream_worker.py" "${worker_args[@]}"
+  pipe_rc=("${PIPESTATUS[@]}")
+  ostt_rc=${pipe_rc[1]:-1}
+  worker_rc=${pipe_rc[2]:-1}
+
+  # Ensure media resumes if ffmpeg died early before stop() ran.
+  timeout -k 1 2 "$0" __resume-media 8>&-
+
+  if (( ostt_rc != 0 )); then
+    local raw_err="" err_msg="" nothing_typed=false
+    raw_err=$(cat "$err_file" 2>/dev/null)
+    err_msg=$(ostt_error "$raw_err" "Transcription failed.")
+    if [[ ! -s $stream_result ]] || jq -e '(.has_final != true) and (.typed == "")' "$stream_result" >/dev/null 2>&1; then
+      nothing_typed=true
+    fi
+    # Accidental short key tap with zero PCM bytes received after startup
+    # succeeded (and no mic error): ignore quietly, matching batch mode's tap guard.
+    if [[ -f $stream_ready && ! -s $dir/recorder.log && $nothing_typed == true && $err_msg == *"No audio data received from stdin"* ]]; then
+      rm -f "$context"
+      return 0
+    fi
+    # If ffmpeg died late during mic open before sending any PCM, surface the
+    # microphone error rather than ostt's empty-stdin symptom.
+    if [[ -s $dir/recorder.log && $nothing_typed == true && $err_msg == *"No audio data received from stdin"* ]]; then
+      err_msg="Could not start the microphone: $(tail -n1 "$dir/recorder.log")"
+    fi
+    printf '%s\n' "$err_msg" >"$error_file"
+    # Before $stream_ready exists, start() owns the failure notification so we
+    # never notify twice on startup failures.
+    if [[ -f $stream_ready ]]; then
+      notify "Dictation failed" "$(first_line "$err_msg")"
+    fi
+    rm -f "$context"
+    return 1
+  fi
+  if (( worker_rc != 0 )) || [[ ! -s $stream_result ]]; then
+    local worker_err="Could not process streaming transcription output."
+    printf '%s\n' "$worker_err" >"$error_file"
+    if [[ -f $stream_ready ]]; then
+      notify "Dictation failed" "$worker_err"
+    fi
+    rm -f "$context"
+    return 1
+  fi
+  rm -f "$error_file"
+
+  local outcome="" final_text="" deliver=""
+  outcome=$(jq -r '.outcome // "done"' "$stream_result" 2>/dev/null) || outcome="done"
+  final_text=$(jq -r '.final_text // ""' "$stream_result" 2>/dev/null) || final_text=""
+  deliver=$(jq -r '.deliver_text // ""' "$stream_result" 2>/dev/null) || deliver=""
+
+  if [[ -z $final_text ]]; then
+    rm -f "$context"
+    return 0
+  fi
+
+  if [[ $action ]]; then
+    printf '%s\n' processing >"$phase_file"
+    local proc_args=(1 "$action") text="$final_text"
+    ostt_at_least 0.0.37 && proc_args=(- "$action")
+    [[ -f $context ]] && proc_args+=("--attach=$context")
+    if printf '%s' "$final_text" | ostt process "${proc_args[@]}" >"$out_file" 2>"$err_file"; then
+      text=$(<"$out_file")
+      rm -f "$context"
+    else
+      local proc_err again="ostt process 1 $action"
+      [[ -f $context ]] && again+=" --attach $context"
+      proc_err=$(cat "$err_file" 2>/dev/null)
+      notify "Processing failed, pasted as heard" \
+        "$(ostt_cause "$proc_err" "The processing action failed.")"$'\n'"To process again: $again"
+      text=$final_text
+    fi
+    [[ -n $text ]] || return 0
+    deliver_text "$text" "$target"
+    return $?
+  fi
+
+  rm -f "$context"
+  case "$outcome" in
+    done)
+      return 0
+      ;;
+    deliver)
+      [[ -n $deliver ]] || return 0
+      deliver_text "$deliver" "$target"
+      ;;
+    clipboard_focus_changed)
+      if ! printf '%s' "$deliver" | timeout -k 1 3 wl-copy 2>/dev/null; then
+        notify "Dictation failed" "Window changed and could not copy text to clipboard."
+        return 1
+      fi
+      notify "Window changed — copied to clipboard" "Switch back and paste with Ctrl+V."
+      return 0
+      ;;
+  esac
+}
+
 # Prints "available" when the plugin's git checkout can be fast-forwarded to
 # a newer version, else "current". Fetches at most every 6 hours; the commit
 # it found is kept in between, so a check after an update needs no network.
@@ -535,7 +772,7 @@ update_check() {
 }
 
 apps() {
-  local clients workspaces mapped invalid actions error="" pause=true
+  local clients workspaces mapped invalid actions error="" pause=true live=true
   # Only what the menu needs: window titles, app classes and errors must not
   # reach jq's arguments, which other users on the computer can read.
   clients=$(timeout -k 1 2 hyprctl clients -j 2>/dev/null | jq -c '[.[] | {class, workspace: {id: .workspace.id}}]' 2>/dev/null)
@@ -548,8 +785,12 @@ apps() {
     invalid=$(jq -r '.invalid | join(", ")' <<<"$mapped")
     [[ $invalid ]] && error="Not valid in $config, so dictated without context: $invalid"
     pause=$(jq '.pause_media != false' <<<"$mapped")
+    live=$(jq '.live_typing != false' <<<"$mapped")
     if [[ ! $error ]] && jq -e '.pause_media == null' <<<"$mapped" >/dev/null; then
       error="pause_media in $config must be true or false; media is paused until it is."
+    fi
+    if [[ ! $error ]] && jq -e '.live_typing == null' <<<"$mapped" >/dev/null; then
+      error="live_typing in $config must be true or false; live typing stays on until it is."
     fi
     mapped=$(jq '.apps' <<<"$mapped")
   else
@@ -568,6 +809,7 @@ apps() {
     --slurpfile actions <(printf '%s\n' "$actions") \
     --rawfile error <(printf '%s' "$error") \
     --slurpfile pause <(printf '%s\n' "$pause") \
+    --slurpfile live <(printf '%s\n' "$live") \
     '
     ($clients[0]
       | map(select(.class != "" and (.workspace.id as $id | $workspaces[0] | index($id))))
@@ -577,7 +819,7 @@ apps() {
           .error = "Runs on an agent that gets your words as command-line arguments; give it another agent in ostt.toml."
         else . end
       )) as $checked_actions
-    | {error: $error, actions: $checked_actions, pauseMedia: $pause[0],
+    | {error: $error, actions: $checked_actions, pauseMedia: $pause[0], liveTyping: $live[0],
        apps: ($visible + ($mapped[0] | keys - $visible)
          | map({class: ., action: ($mapped[0][.].action // ""), screenshot: ($mapped[0][.].screenshot // false)}))}'
 }
@@ -628,7 +870,7 @@ status() {
       # the loop when the plugin's uninstall removes $dir.
       exec 7< <(exec setpriv --pdeathsig TERM -- inotifywait -q -m \
         -e create,close_write,moved_to,delete,delete_self \
-        --exclude '/(levels|lock|recorder\.log|transcript\.txt|processed\.txt|worker\.err|\.wait\.[0-9]+)$' \
+        --exclude '/(levels|lock|recorder\.log|transcript\.txt|processed\.txt|worker\.err|stream\.mode|stream-result\.json|live_typing|\.wait\.[0-9]+)$' \
         --format '%f' "$dir" 2>/dev/null)
       status_inotify_pid=$!
       use_inotify=1
@@ -724,8 +966,10 @@ case "${1:-}" in
     fi
     ;;
   pause-media) shift; config_tool pause-media "$config" "$@" ;;
+  live-typing) shift; config_tool live-typing "$config" "$@" ;;
   __transcribe) transcribe ;;
+  __stream) stream_transcribe ;;
   __pause-media) shift; pause_media "$@" ;;
   __resume-media) resume_media ;;
-  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]|update-check>" >&2; exit 1 ;;
+  *) echo "Usage: ostt-dictate <start|stop|toggle|cancel|status [--json] [--follow]|levels|apps|map (<class>|-|--stdin) [<action> [--screenshot]]|pause-media [on|off]|live-typing [on|off]|update-check>" >&2; exit 1 ;;
 esac

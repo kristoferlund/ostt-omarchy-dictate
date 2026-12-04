@@ -17,7 +17,8 @@ already use, reads the window and writes the reply.
 ## Features
 
 - Works with Omarchy's dictation keys, and is listed in **Setup > Defaults > Dictation**
-- Local transcription with Parakeet or Whisper, with GPU support, or any cloud model OSTT supports
+- Local transcription with Parakeet, Whisper, Moonshine, or Voxtral, with GPU support, or any cloud model OSTT supports
+- Live streaming dictation when a streaming local model is selected: types committed words into the focused window as you speak, or streams silently in the background to paste with near-zero wait when you stop
 - A recording popup with a live level meter, and cancel and finish buttons
 - A bar widget that shows when OSTT is recording or transcribing
 - Context-aware dictation per app: a processing action, and optionally a screenshot of the window
@@ -76,6 +77,14 @@ you stop or cancel; players you had paused stay paused. Turn this off with the
 switch at the bottom of the widget's app list, or with `pause_media = false` at
 the top of `~/.config/ostt/dictate.toml`. It works with players that support
 MPRIS, which most do.
+
+When a streaming local model is selected in `ostt model`, OSTT streams audio
+live as you speak. With **Type while speaking** on (the default; toggle it in
+the widget's right-click menu or set `live_typing = false` in
+`~/.config/ostt/dictate.toml`), committed words are typed directly into the
+focused window via `wtype -` (re-checking focus before each chunk and falling
+back to `ostt paste` if `wtype` fails). Apps with a processing action always
+stream silently in the background so your words are processed before pasting.
 
 A failed transcription keeps the recording, and the notification tells you how
 to retry it. If only the processing action fails, OSTT pastes your words as
@@ -215,27 +224,29 @@ ostt-dictate levels
 ostt-dictate apps
 ostt-dictate map <class> [<action> [--screenshot]]
 ostt-dictate pause-media [on|off]
+ostt-dictate live-typing [on|off]
 ```
 
 Each command returns at once; recording and transcription run in the
 background. `status --json --follow` prints a line such as
 `{"state":"recording"}` whenever the state changes. The states are `idle`,
-`recording`, `transcribing` and `error`. `levels` follows the input level as
+`recording`, `transcribing`, `processing` and `error`. `levels` follows the input level as
 ffmpeg's `RMS_level` lines in dBFS, for the popup's meter. `apps` prints, as
-JSON, OSTT's processing actions and the apps on the visible workspaces or in
-`dictate.toml` with their settings, for the card; `map` sets or clears one
+JSON, OSTT's processing actions, the apps on the visible workspaces or in
+`dictate.toml` with their settings, `pauseMedia` and `liveTyping`, for the card; `map` sets or clears one
 app's action and screenshot, changing only that line of `dictate.toml`.
-`pause-media` shows or sets whether recording pauses media players.
+`pause-media` shows or sets whether recording pauses media players; `live-typing`
+shows or sets whether streaming models type committed words live as you speak.
 
 ## How It Fits Together
 
 | Part | What it does |
 | --- | --- |
-| `bin/ostt-dictate` | Records from the default microphone without a terminal and hands the recording to `ostt transcribe --paste` |
+| `bin/ostt-dictate` | Records from the default microphone without a terminal, streams PCM into `ostt transcribe - --stream --format jsonl` for streaming models (or records WAV for batch models), and delivers text via `wtype -` / `ostt paste` |
 | `bin/omarchy-*-dictation-ostt` | The Omarchy dictation backend: run `ostt-dictate` from Omarchy's keys, set it up, and remove it |
 | `Popup.qml`, `Pill.qml` | The recording popup |
 | `Widget.qml` | The bar widget and the per-app card |
-| `lib/` | `dictate.toml` handling and OSTT error messages |
+| `lib/` | `dictate.toml` handling (`dictate_config.py`), streaming JSONL consumer & live typing (`stream_worker.py`), and OSTT error messages (`ostt-error.sh`) |
 | `i18n/` | The widget's and card's text in English, Simplified Chinese, Mexican Spanish, Brazilian Portuguese, German and Russian; other languages fall back to English |
 | `actions/` | The processing actions the setup adds to OSTT |
 | `install`, `uninstall` | Link the scripts into `~/.local/bin` and list OSTT in Omarchy's dictation menu, or undo that |

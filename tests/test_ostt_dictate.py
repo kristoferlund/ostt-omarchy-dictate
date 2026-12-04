@@ -139,19 +139,43 @@ for i, arg in enumerate(args):
 
 state = os.environ["STUB_STATE"]
 
+if os.path.exists(os.path.join(state, "ffmpeg_fail")):
+    delay_path = os.path.join(state, "ffmpeg_fail_delay")
+    if os.path.exists(delay_path):
+        with open(delay_path, encoding="utf-8") as f:
+            time.sleep(float(f.read().strip()))
+    with open(os.path.join(state, "ffmpeg_fail"), encoding="utf-8") as f:
+        sys.stderr.write(f.read())
+    sys.exit(1)
+
 def handle_stop(signum, frame):
     try:
         with open(os.path.join(state, "wav_bytes"), encoding="utf-8") as f:
             n = int(f.read().strip())
     except OSError:
         n = 16000
-    if out:
+    if out == "pipe:1":
+        try:
+            sys.stdout.buffer.write(b"\\0" * n)
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            pass
+    elif out:
         with open(out, "wb") as f:
             f.write(b"\\0" * n)
     sys.exit(0)
 
 signal.signal(signal.SIGINT, handle_stop)
 signal.signal(signal.SIGTERM, handle_stop)
+if out == "pipe:1":
+    while True:
+        try:
+            sys.stdout.buffer.write(b"\\0" * 3200)
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            sys.stderr.write("[out#0/s16le @ 0x1] Error closing file: Broken pipe\\n")
+            sys.exit(224)
+        time.sleep(0.05)
 while True:
     time.sleep(0.5)
 """)
@@ -174,6 +198,13 @@ cat >"$STUB_STATE/wl_copy.log"
 
         write_executable(os.path.join(self.stub_bin, "wtype"), """#!/bin/bash
 printf '%s\\n' "$*" >>"$STUB_STATE/wtype.log"
+if [[ ${1:-} == - ]]; then
+  input=$(cat)
+  printf '%s\\n' "$input" >>"$STUB_STATE/wtype_stdin.log"
+  if [[ -f $STUB_STATE/wtype_fail ]]; then
+    exit 1
+  fi
+fi
 """)
 
         write_executable(os.path.join(self.stub_bin, "grim"), """#!/bin/bash
@@ -231,6 +262,33 @@ case "$1" in
     exit "$rc"
     ;;
   transcribe)
+    if [[ ${2:-} == --help ]]; then
+      if [[ $(cat "$STUB_STATE/stream_supported" 2>/dev/null) == 1 ]]; then
+        echo "  --stream  Stream audio from stdin"
+      fi
+      exit 0
+    fi
+    if [[ " $* " == *" --stream "* ]]; then
+      : >"$STUB_STATE/stream_started"
+      if [[ -f $STUB_STATE/stream_fail_fast ]]; then
+        [[ -f $STUB_STATE/transcribe_err ]] && cat "$STUB_STATE/transcribe_err" >&2
+        exit "$(cat "$STUB_STATE/transcribe_exit" 2>/dev/null || echo 1)"
+      fi
+      if [[ -f $STUB_STATE/stream_partials ]]; then
+        cat "$STUB_STATE/stream_partials"
+      fi
+      cat >"$STUB_STATE/stream_pcm"
+      if [[ -f $STUB_STATE/switch_window_on_transcribe ]]; then
+        cat "$STUB_STATE/switch_window_on_transcribe" >"$STUB_STATE/active_window.json"
+      fi
+      rc=$(cat "$STUB_STATE/transcribe_exit" 2>/dev/null || echo 0)
+      if (( rc == 0 )); then
+        [[ -f $STUB_STATE/stream_final ]] && cat "$STUB_STATE/stream_final"
+      else
+        [[ -f $STUB_STATE/transcribe_err ]] && cat "$STUB_STATE/transcribe_err" >&2
+      fi
+      exit "$rc"
+    fi
     : >"$STUB_STATE/transcribe_started"
     if [[ -f $STUB_STATE/switch_window_on_transcribe ]]; then
       cat "$STUB_STATE/switch_window_on_transcribe" >"$STUB_STATE/active_window.json"
@@ -483,6 +541,245 @@ exit 1
             proc.wait(timeout=3)
             proc.stdout.close()
             proc.stderr.close()
+
+    def _enable_streaming_model(self):
+        self.set_state("ostt_version", "0.0.38")
+        self.set_state("stream_supported", "1")
+        self.set_state("model.txt", json.dumps({
+            "model": "parakeet/nemotron-3.5-asr-streaming-0.6b",
+            "provider": "parakeet",
+            "model_id": "nemotron-3.5-asr-streaming-0.6b",
+            "local": True,
+            "streaming": True,
+        }) + "\n")
+
+    def test_streaming_live_typing_types_deltas_over_stdin_and_final_suffix(self):
+        self._enable_streaming_model()
+        self.set_state("stream_partials", (
+            json.dumps({"event": "partial", "committed": "Hello", "tentative": " wor"}) + "\n"
+            + json.dumps({"event": "partial", "committed": "Hello world", "tentative": ""}) + "\n"
+        ))
+        self.set_state("stream_final", json.dumps({
+            "event": "final",
+            "text": "Hello world!",
+            "raw_text": "Hello world!",
+            "model": "parakeet/nemotron-3.5-asr-streaming-0.6b",
+            "provider": "parakeet",
+            "model_id": "nemotron-3.5-asr-streaming-0.6b",
+            "history_id": 1,
+            "process": None,
+            "timing": {"transcription_ms": 50, "process_ms": None},
+        }) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("status").stdout.strip(), "recording")
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not os.path.exists(os.path.join(self.state, "wtype_stdin.log")):
+            time.sleep(0.02)
+
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+        wtype_argv = (self.read_state("wtype.log") or "").splitlines()
+        self.assertTrue(wtype_argv)
+        self.assertTrue(all(line == "-" for line in wtype_argv), wtype_argv)
+        typed_lines = (self.read_state("wtype_stdin.log") or "").splitlines()
+        self.assertEqual("".join(typed_lines), "Hello world!")
+        self.assertIsNone(self.read_state("paste.log"))
+
+    def test_streaming_with_live_typing_off_pastes_once_at_stop(self):
+        self._enable_streaming_model()
+        self.assertEqual(self.run_dictate("live-typing", "off").returncode, 0)
+        apps_data = json.loads(self.run_dictate("apps").stdout)
+        self.assertIs(apps_data["liveTyping"], False)
+
+        self.set_state("stream_partials", json.dumps({"event": "partial", "committed": "Hello", "tentative": ""}) + "\n")
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "Hello world"}) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+        self.assertIsNone(self.read_state("wtype.log"))
+        self.assertEqual(self.read_state("paste.log"), "Hello world")
+
+    def test_streaming_with_app_action_skips_live_typing_and_processes_final(self):
+        self._enable_streaming_model()
+        self.assertEqual(self.run_dictate("map", "Slack", "ghostwriter", "--screenshot").returncode, 0)
+        self.set_state("stream_partials", json.dumps({"event": "partial", "committed": "raw draft", "tentative": ""}) + "\n")
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "raw draft text"}) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+        self.assertIsNone(self.read_state("wtype.log"))
+        self.assertEqual(self.read_state("process_stdin"), "raw draft text")
+        self.assertEqual(self.read_state("paste.log"), "Polished words")
+
+    def test_streaming_wtype_failure_falls_back_to_ostt_paste(self):
+        self._enable_streaming_model()
+        self.set_state("wtype_fail", "1")
+        self.set_state("stream_partials", json.dumps({"event": "partial", "committed": "Hello", "tentative": ""}) + "\n")
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "Hello world"}) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+        self.assertEqual(self.read_state("paste.log"), "Hello world")
+
+    def test_streaming_focus_change_stops_typing_and_copies_to_clipboard(self):
+        self._enable_streaming_model()
+        self.set_state("stream_partials", json.dumps({"event": "partial", "committed": "First part", "tentative": ""}) + "\n")
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "First part and more"}) + "\n")
+        self.set_state("switch_window_on_transcribe", json.dumps({
+            "address": "0x999", "class": "Firefox", "at": [0, 0], "size": [800, 600],
+        }))
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not os.path.exists(os.path.join(self.state, "wtype_stdin.log")):
+            time.sleep(0.02)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+
+        self.assertEqual(self.read_state("wl_copy.log"), "First part and more")
+        self.assertIn("Window changed", self.read_state("notify.log") or "")
+        self.assertIsNone(self.read_state("paste.log"))
+
+    def test_streaming_cancel_stops_pipeline_cleanly(self):
+        self._enable_streaming_model()
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "Should not paste"}) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("status").stdout.strip(), "recording")
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertIsNone(self.read_state("paste.log"))
+
+    def test_streaming_json_error_reports_clean_message(self):
+        self._enable_streaming_model()
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {
+                "kind": "streaming_not_supported",
+                "message": "Model does not support streaming.",
+                "causes": [],
+            }
+        }) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("error")
+        status = json.loads(self.run_dictate("status", "--json").stdout)
+        self.assertIn("Model does not support streaming.", status["error"])
+
+    def test_streaming_short_tap_empty_stdin_is_ignored_quietly(self):
+        self._enable_streaming_model()
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {
+                "kind": "invalid_arguments",
+                "message": "No audio data received from stdin.",
+                "causes": [],
+            }
+        }) + "\n")
+
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertIsNone(self.read_state("notify.log"))
+        self.assertIsNone(self.read_state("paste.log"))
+
+    def test_streaming_ffmpeg_startup_failure_notifies_once_with_mic_error(self):
+        self._enable_streaming_model()
+        self.set_state("ffmpeg_fail", "pulse: No such audio device\n")
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {
+                "kind": "invalid_arguments",
+                "message": "No audio data received from stdin.",
+                "causes": [],
+            }
+        }) + "\n")
+
+        res = self.run_dictate("start")
+        self.assertNotEqual(res.returncode, 0)
+        status = json.loads(self.run_dictate("status", "--json").stdout)
+        self.assertEqual(status["state"], "error")
+        self.assertIn("No such audio device", status["error"])
+        notifications = (self.read_state("notify.log") or "").splitlines()
+        self.assertEqual(len(notifications), 1, notifications)
+
+    def test_streaming_delayed_ffmpeg_startup_failure_reports_mic_error(self):
+        self._enable_streaming_model()
+        self.set_state("ffmpeg_fail", "pulse: Device busy\n")
+        self.set_state("ffmpeg_fail_delay", "0.05")
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {
+                "kind": "invalid_arguments",
+                "message": "No audio data received from stdin.",
+                "causes": [],
+            }
+        }) + "\n")
+
+        res = self.run_dictate("start")
+        self.assertNotEqual(res.returncode, 0)
+        status = json.loads(self.run_dictate("status", "--json").stdout)
+        self.assertEqual(status["state"], "error")
+        self.assertIn("Device busy", status["error"])
+        notifications = (self.read_state("notify.log") or "").splitlines()
+        self.assertEqual(len(notifications), 1, notifications)
+
+    def test_streaming_status_follow_emits_recording_with_pause_media_off(self):
+        self._enable_streaming_model()
+        self.assertEqual(self.run_dictate("pause-media", "off").returncode, 0)
+        proc = subprocess.Popen(
+            [OSTT_DICTATE, "status", "--json", "--follow"],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            first = json.loads(proc.stdout.readline())
+            self.assertEqual(first["state"], "idle")
+
+            self.assertEqual(self.run_dictate("start").returncode, 0)
+            second = json.loads(proc.stdout.readline())
+            self.assertEqual(second["state"], "recording")
+
+            self.assertEqual(self.run_dictate("cancel").returncode, 0)
+            third = json.loads(proc.stdout.readline())
+            self.assertEqual(third["state"], "idle")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+            proc.stdout.close()
+            proc.stderr.close()
+
+    def test_streaming_fast_ostt_startup_failure_not_masked_by_ffmpeg_broken_pipe(self):
+        self._enable_streaming_model()
+        self.set_state("stream_fail_fast", "1")
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {
+                "kind": "model_not_downloaded",
+                "message": "Local model 'nemotron-3.5-asr-streaming-0.6b' is not downloaded.",
+                "causes": [],
+            }
+        }) + "\n")
+
+        res = self.run_dictate("start")
+        self.assertNotEqual(res.returncode, 0)
+        status = json.loads(self.run_dictate("status", "--json").stdout)
+        self.assertEqual(status["state"], "error")
+        self.assertIn("is not downloaded", status["error"])
+        self.assertNotIn("Broken pipe", status["error"])
+        notifications = (self.read_state("notify.log") or "").splitlines()
+        self.assertEqual(len(notifications), 1, notifications)
 
 
 if __name__ == "__main__":

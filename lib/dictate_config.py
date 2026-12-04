@@ -1,14 +1,16 @@
-"""Reads and edits dictate.toml for ostt-dictate: the [apps] table, and
-pause_media, which is true unless set to false.
+"""Reads and edits dictate.toml for ostt-dictate: the [apps] table, pause_media
+(true unless set to false), and live_typing (true unless set to false).
 
     dictate_config.py apps <config>              JSON {"apps": {class: entry}, "invalid": [class],
-                                                 "pause_media": bool or null if not valid}
+                                                 "pause_media": bool or null, "live_typing": bool or null}
     dictate_config.py lookup <config>            JSON entry of the class on stdin, or {}
-    dictate_config.py start-info <config>        JSON {"pause_media": bool, "app": entry, "error": str}
-                                                 for the class on stdin
+    dictate_config.py start-info <config>        JSON {"pause_media": bool, "live_typing": bool,
+                                                 "app": entry, "error": str} for the class on stdin
     dictate_config.py map <config> (<class>|-|--stdin) [<action> [--screenshot]]
     dictate_config.py pause-media <config>       true or false; true if not valid
     dictate_config.py pause-media <config> on|off
+    dictate_config.py live-typing <config>       true or false; true if not valid
+    dictate_config.py live-typing <config> on|off
 
 An entry is {"action": str, "screenshot": bool}. Errors are printed as one
 line on stderr with exit status 1.
@@ -57,6 +59,12 @@ def pause_media(document):
     return value if isinstance(value, bool) else None
 
 
+def live_typing(document):
+    """Whether streaming models type live into the focused app, or None if not valid."""
+    value = document.get("live_typing", True)
+    return value if isinstance(value, bool) else None
+
+
 def apps(path):
     """Every app's entry; a malformed entry affects only its own app."""
     document = load(path)
@@ -66,7 +74,12 @@ def apps(path):
             valid[app] = parsed
         else:
             invalid.append(app)
-    return {"apps": valid, "invalid": invalid, "pause_media": pause_media(document)}
+    return {
+        "apps": valid,
+        "invalid": invalid,
+        "pause_media": pause_media(document),
+        "live_typing": live_typing(document),
+    }
 
 
 def lookup(path, app):
@@ -80,24 +93,26 @@ def lookup(path, app):
 
 
 def start_info(path, app):
-    """Combined pause_media and app lookup so `ostt-dictate start` forks python once."""
+    """Combined pause_media, live_typing and app lookup so `ostt-dictate start` forks python once."""
     try:
         document = load(path)
     except ConfigError as e:
-        return {"pause_media": True, "app": {}, "error": str(e)}
+        return {"pause_media": True, "live_typing": True, "app": {}, "error": str(e)}
     pm = pause_media(document) is not False
+    lt = live_typing(document) is not False
     if not app:
-        return {"pause_media": pm, "app": {}, "error": ""}
+        return {"pause_media": pm, "live_typing": lt, "app": {}, "error": ""}
     value = document.get("apps", {}).get(app)
     if value is None:
-        return {"pause_media": pm, "app": {}, "error": ""}
+        return {"pause_media": pm, "live_typing": lt, "app": {}, "error": ""}
     if (parsed := entry(value)) is None:
         return {
             "pause_media": pm,
+            "live_typing": lt,
             "app": {},
             "error": f"The entry for {app} in {path} is not valid; it must look like {EXAMPLE}",
         }
-    return {"pause_media": pm, "app": parsed, "error": ""}
+    return {"pause_media": pm, "live_typing": lt, "app": parsed, "error": ""}
 
 
 def _key_of(line):
@@ -158,8 +173,8 @@ def edit(text, app, new_entry):
     return result
 
 
-def edit_pause_media(text, value):
-    """`text` with its top-level pause_media line replaced, or added before
+def _edit_top_level_bool(text, key, value):
+    """`text` with its top-level boolean `key` line replaced, or added before
     the first table. Refused, like edit(), unless only that value changes."""
     try:
         before = tomllib.loads(text)
@@ -167,13 +182,20 @@ def edit_pause_media(text, value):
         raise ConfigError(f"not valid TOML: {e}") from e
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
-    line = f"pause_media = {'true' if value else 'false'}"
+    line = f"{key} = {'true' if value else 'false'}"
     first_table = next((i for i, text_line in enumerate(lines) if text_line.lstrip().startswith("[")), len(lines))
-    current = next((i for i in range(first_table) if _key_of(lines[i]) == "pause_media"), None)
+    current = next((i for i in range(first_table) if _key_of(lines[i]) == key), None)
     if current is not None:
         lines[current] = line
     elif first_table < len(lines):
-        lines[first_table:first_table] = [line, ""]
+        # Insert directly before the blank line preceding the first table when present.
+        insert_at = first_table
+        while insert_at > 0 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        if insert_at < first_table:
+            lines.insert(insert_at, line)
+        else:
+            lines[first_table:first_table] = [line, ""]
     else:
         lines.append(line)
     result = newline.join(lines) + newline
@@ -182,9 +204,21 @@ def edit_pause_media(text, value):
         after = tomllib.loads(result)
     except tomllib.TOMLDecodeError:
         after = None
-    if after != {**before, "pause_media": value}:
-        raise ConfigError("could not change pause_media safely; edit it by hand")
+    if after != {**before, key: value}:
+        raise ConfigError(f"could not change {key} safely; edit it by hand")
     return result
+
+
+def edit_pause_media(text, value):
+    """`text` with its top-level pause_media line replaced, or added before
+    the first table. Refused, like edit(), unless only that value changes."""
+    return _edit_top_level_bool(text, "pause_media", value)
+
+
+def edit_live_typing(text, value):
+    """`text` with its top-level live_typing line replaced, or added before
+    the first table. Refused, like edit(), unless only that value changes."""
+    return _edit_top_level_bool(text, "live_typing", value)
 
 
 def change(path, edit_text):
@@ -258,6 +292,12 @@ def main(args):
             change(path, lambda text: edit_pause_media(text, value == "on"))
         case ["pause-media", *_]:
             raise ConfigError("Usage: ostt-dictate pause-media [on|off]")
+        case ["live-typing", path]:
+            print(json.dumps(live_typing(load(path)) is not False))
+        case ["live-typing", path, ("on" | "off") as value]:
+            change(path, lambda text: edit_live_typing(text, value == "on"))
+        case ["live-typing", *_]:
+            raise ConfigError("Usage: ostt-dictate live-typing [on|off]")
         case _:
             raise ConfigError("Usage: dictate_config.py apps|lookup|map ... (see its docstring)")
 

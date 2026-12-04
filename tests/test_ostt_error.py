@@ -60,6 +60,25 @@ class OsttError(unittest.TestCase):
     def test_a_long_error_is_cut(self):
         self.assertEqual(len(ostt_error("Error: " + "x" * 1000)), 401)
 
+    def test_structured_json_error_extracts_message_and_causes(self):
+        stderr = '{"error":{"kind":"streaming_not_supported","message":"Model does not support streaming.","causes":["Pick a streaming model in ostt model"]}}\n'
+        self.assertEqual(
+            ostt_error(stderr),
+            "Model does not support streaming.\nPick a streaming model in ostt model",
+        )
+        no_causes = '{"error":{"kind":"no_model_selected","message":"No model selected.","causes":[]}}\n'
+        self.assertEqual(ostt_error(no_causes), "No model selected.")
+
+    def test_structured_json_error_with_prefixed_warning_and_provider_cause(self):
+        stderr = (
+            "Warning: Failed to cleanup old logs: permission denied\n"
+            '{"error":{"kind":"provider_error","message":"Transcription failed","causes":["Daemon connection refused","Underlying detail"]}}\n'
+        )
+        self.assertEqual(
+            ostt_error(stderr),
+            "Transcription failed: Daemon connection refused\nUnderlying detail",
+        )
+
     def test_ostt_cause_joins_agent_reason_after_colon(self):
         stderr = (
             "Error: Processing failed, so the transcription was output unprocessed\n"
