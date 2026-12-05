@@ -413,7 +413,7 @@ elif ! ostt_current; then
       exit 1
     fi
     if [[ $copy ]]; then
-      rm -f "$copy"
+      rm -f -- "$copy"
     fi
     hash -r
     ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."

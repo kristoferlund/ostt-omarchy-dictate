@@ -24,6 +24,13 @@ def ostt_cause(stderr, fallback=""):
     ).stdout
 
 
+def ostt_notify_safe(text):
+    return subprocess.run(
+        ["bash", "-c", 'source "$0"; ostt_notify_safe "$1"', LIB, text],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+
 class OsttError(unittest.TestCase):
     """Notifications show ostt's error as the README's scripting contract
     describes it: `Error: ` and its causes, or clap's `error: `, without the
@@ -60,18 +67,39 @@ class OsttError(unittest.TestCase):
     def test_a_long_error_is_cut(self):
         self.assertEqual(len(ostt_error("Error: " + "x" * 1000)), 401)
 
-    def test_ostt_cause_joins_agent_reason_after_colon(self):
+    def test_structured_json_error_extracts_message_and_causes(self):
+        stderr = '{"error":{"kind":"streaming_not_supported","message":"Model does not support streaming.","causes":["Pick a streaming model in ostt model"]}}\n'
+        self.assertEqual(
+            ostt_error(stderr),
+            "Model does not support streaming.\nPick a streaming model in ostt model",
+        )
+        no_causes = '{"error":{"kind":"no_model_selected","message":"No model selected.","causes":[]}}\n'
+        self.assertEqual(ostt_error(no_causes), "No model selected.")
+
+    def test_structured_json_error_with_prefixed_warning_and_provider_cause(self):
+        stderr = (
+            "Warning: Failed to cleanup old logs: permission denied\n"
+            '{"error":{"kind":"provider_error","message":"Transcription failed","causes":["Daemon connection refused","Underlying detail"]}}\n'
+        )
+        self.assertEqual(
+            ostt_error(stderr),
+            "Transcription failed: Daemon connection refused\nUnderlying detail",
+        )
+
+    def test_ostt_cause_omits_agent_stderr_after_colon(self):
         stderr = (
             "Error: Processing failed, so the transcription was output unprocessed\n"
             "\n"
             "Caused by:\n"
             "    0: Agent 'claude' failed (exit code 1):\n"
-            "    1: Not logged in\n"
+            "    1: Sensitive stderr output\n"
         )
+        res = ostt_cause(stderr, "Fallback")
         self.assertEqual(
-            ostt_cause(stderr, "Fallback"),
-            "Agent 'claude' failed (exit code 1): Not logged in",
+            res,
+            "Agent 'claude' failed (exit code 1). See ostt logs for details.",
         )
+        self.assertNotIn("Sensitive stderr", res)
 
     def test_ostt_cause_keeps_single_cause_and_falls_back(self):
         stderr = (
@@ -87,9 +115,24 @@ class OsttError(unittest.TestCase):
             "Caused by:\n"
             "    Not logged in\n"
         )
-        self.assertEqual(ostt_cause(direct, "Fallback"), "Agent 'claude' failed (exit code 1): Not logged in")
+        self.assertEqual(
+            ostt_cause(direct, "Fallback"),
+            "Agent 'claude' failed (exit code 1). See ostt logs for details.",
+        )
         self.assertEqual(ostt_cause("Error: Only wrapper\n", "Fallback"), "Only wrapper")
         self.assertEqual(ostt_cause("", "Fallback"), "Fallback")
+
+    def test_ostt_notify_safe_redacts_urls_and_raw_bodies(self):
+        url_err = "Deepgram network error: error sending request for url (https://api.deepgram.com/v1/listen?keywords=SecretName:5&token=abc)"
+        safe_url = ostt_notify_safe(url_err)
+        self.assertNotIn("SecretName", safe_url)
+        self.assertNotIn("token=abc", safe_url)
+        self.assertIn("[url redacted]", safe_url)
+
+        body_err = "OpenAI API error (status 400 Bad Request): {\"error\":\"echoed secret prompt\"}"
+        safe_body = ostt_notify_safe(body_err)
+        self.assertNotIn("echoed secret prompt", safe_body)
+        self.assertIn("See ostt logs for details.", safe_body)
 
 
 def stdout_or_stderr(script):

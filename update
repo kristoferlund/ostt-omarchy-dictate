@@ -7,94 +7,105 @@
 
 set -e
 
-repo=$(dirname "$(realpath "$0")")
-# shellcheck source=lib/ui.sh
-source "$repo/lib/ui.sh"
+main() {
+  local repo id head new from to news item choice out
+  repo=$(dirname "$(realpath "$0")")
+  # shellcheck source=lib/ui.sh
+  source "$repo/lib/ui.sh"
 
-id=$(jq -r '.id' "$repo/manifest.json")
-version() {
-  git -C "$repo" show "$1:manifest.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null
+  id=$(jq -r '.id' "$repo/manifest.json")
+  version() {
+    git -C "$repo" show "$1:manifest.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null
+  }
+
+  echo
+  printf '%s%s┏┓┏╋╋%s   %sOSTT Dictation update%s\n' "$accent" "$bold" "$reset" "$bold" "$reset"
+  printf '%s%s┗┛┛┗┗%s\n' "$accent" "$bold" "$reset"
+
+  export GIT_TERMINAL_PROMPT=0
+  export GIT_SSH_COMMAND="ssh -oBatchMode=yes"
+  if ! gum spin --title "Checking for a new version…" -- \
+    git -C "$repo" fetch --quiet origin HEAD; then
+    echo
+    failed "Could not reach the plugin's repository. Check your connection and try again."
+    exit 1
+  fi
+  rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/ostt-dictate/update-check"
+
+  head=$(git -C "$repo" rev-parse HEAD)
+  new=$(git -C "$repo" rev-parse FETCH_HEAD)
+  if [[ $head == "$new" ]]; then
+    echo
+    ok "OSTT Dictation is up to date."
+    exit 0
+  fi
+  if ! git -C "$repo" merge-base --is-ancestor "$head" "$new" 2>/dev/null; then
+    echo
+    failed "The local plugin checkout has diverged from origin and cannot be fast-forwarded."
+    exit 1
+  fi
+
+  from=$(version HEAD)
+  to=$(version FETCH_HEAD)
+  # Name the versions only when the number changes.
+  [[ $to == "$from" ]] && to=""
+  section "What's new${to:+ in ${from:+$from → }$to}"
+  # The changelog entries added since this version, as the user reads them;
+  # the commit subjects if there are none.
+  news=$(git -C "$repo" diff HEAD FETCH_HEAD -- CHANGELOG.md | sed -n 's/^+- /- /p')
+  [[ $news ]] || news=$(git -C "$repo" log --format='- %s' HEAD..FETCH_HEAD)
+  while IFS= read -r item; do
+    say_width=78 say "${item#- }" | sed '1s/^/• /; 2,$s/^/  /'
+  done <<<"$news"
+
+  while true; do
+    echo
+    choice=$(printf '%s\n' "Update" "Show the code changes" "Not now" |
+      gum choose --header "Update OSTT Dictation?") || exit 0
+    case $choice in
+      Update) break ;;
+      "Show the code changes")
+        if omarchy-cmd-present delta; then
+          git -C "$repo" diff HEAD FETCH_HEAD | delta --paging=always
+        else
+          git -C "$repo" diff --color=always HEAD FETCH_HEAD | less -R
+        fi
+        ;;
+      *) exit 0 ;;
+    esac
+  done
+
+  # The user has seen the changes, so Omarchy need not show them again. It
+  # validates the new version and rolls back one that fails.
+  section "Updating"
+  if ! out=$(omarchy plugin update "$id" --yes 2>&1); then
+    failed "The update did not go through:"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    exit 1
+  fi
+  if [[ $(git -C "$repo" rev-parse HEAD) == "$head" ]]; then
+    failed "The update did not go through:"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    exit 1
+  fi
+  ok "Updated OSTT Dictation${to:+ to $to}."
+
+  # New scripts in bin/ and changes to the cancel key or menu entry.
+  if ! out=$("$repo/install" --links-only 2>&1); then
+    failed "Could not link the new scripts:"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    exit 1
+  fi
+  ok "Linked the new scripts."
+
+  # The shell keeps the QML it has loaded; restarting it loads the new widget
+  # and popup. This terminal is not part of the shell, so it stays open.
+  if gum spin --title "Restarting the shell…" -- omarchy-restart-shell; then
+    ok "Restarted the shell, so the new version is fully loaded."
+  else
+    failed "Could not restart the shell. Run {{omarchy-restart-shell}} to load the new version."
+    exit 1
+  fi
 }
 
-echo
-printf '%s%s┏┓┏╋╋%s   %sOSTT Dictation update%s\n' "$accent" "$bold" "$reset" "$bold" "$reset"
-printf '%s%s┗┛┛┗┗%s\n' "$accent" "$bold" "$reset"
-
-export GIT_TERMINAL_PROMPT=0
-if ! gum spin --title "Checking for a new version…" -- \
-  git -C "$repo" fetch --quiet origin HEAD; then
-  echo
-  failed "Could not reach the plugin's repository. Check your connection and try again."
-  exit 1
-fi
-rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/ostt-dictate/update-check"
-
-head=$(git -C "$repo" rev-parse HEAD)
-new=$(git -C "$repo" rev-parse FETCH_HEAD)
-if [[ $head == "$new" ]]; then
-  echo
-  ok "OSTT Dictation is up to date."
-  exit 0
-fi
-
-from=$(version HEAD)
-to=$(version FETCH_HEAD)
-# Name the versions only when the number changes.
-[[ $to == "$from" ]] && to=""
-section "What's new${to:+ in ${from:+$from → }$to}"
-# The changelog entries added since this version, as the user reads them;
-# the commit subjects if there are none.
-news=$(git -C "$repo" diff HEAD FETCH_HEAD -- CHANGELOG.md | sed -n 's/^+- /- /p')
-[[ $news ]] || news=$(git -C "$repo" log --format='- %s' HEAD..FETCH_HEAD)
-while IFS= read -r item; do
-  say_width=78 say "${item#- }" | sed '1s/^/• /; 2,$s/^/  /'
-done <<<"$news"
-
-while true; do
-  echo
-  choice=$(printf '%s\n' "Update" "Show the code changes" "Not now" |
-    gum choose --header "Update OSTT Dictation?") || exit 0
-  case $choice in
-    Update) break ;;
-    "Show the code changes")
-      if omarchy-cmd-present delta; then
-        git -C "$repo" diff HEAD FETCH_HEAD | delta --paging=always
-      else
-        git -C "$repo" diff --color=always HEAD FETCH_HEAD | less -R
-      fi
-      ;;
-    *) exit 0 ;;
-  esac
-done
-
-# The user has seen the changes, so Omarchy need not show them again. It
-# validates the new version and rolls back one that fails.
-section "Updating"
-if ! out=$(omarchy plugin update "$id" --yes 2>&1); then
-  failed "The update did not go through:"
-  printf '%s\n' "$out" | sed 's/^/  /'
-  exit 1
-fi
-if [[ $(git -C "$repo" rev-parse HEAD) == "$head" ]]; then
-  failed "The update did not go through:"
-  printf '%s\n' "$out" | sed 's/^/  /'
-  exit 1
-fi
-ok "Updated OSTT Dictation${to:+ to $to}."
-
-# New scripts in bin/ and changes to the cancel key or menu entry.
-if ! out=$("$repo/install" --links-only 2>&1); then
-  failed "Could not link the new scripts:"
-  printf '%s\n' "$out" | sed 's/^/  /'
-  exit 1
-fi
-ok "Linked the new scripts."
-
-# The shell keeps the QML it has loaded; restarting it loads the new widget
-# and popup. This terminal is not part of the shell, so it stays open.
-if gum spin --title "Restarting the shell…" -- omarchy-restart-shell; then
-  ok "Restarted the shell, so the new version is fully loaded."
-else
-  failed "Could not restart the shell. Run {{omarchy-restart-shell}} to load the new version."
-  exit 1
-fi
+main "$@"

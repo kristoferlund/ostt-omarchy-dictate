@@ -85,6 +85,20 @@ class EditPauseMedia(unittest.TestCase):
         self.assertEqual(dc.edit_pause_media("", True), "pause_media = true\n")
 
 
+class EditLiveTyping(unittest.TestCase):
+    def test_adds_and_replaces_live_typing_alongside_pause_media(self):
+        text = 'pause_media = false\n\n[apps]\n"foot" = { action = "clean" }\n'
+        updated = dc.edit_live_typing(text, False)
+        self.assertEqual(
+            tomllib.loads(updated),
+            {"pause_media": False, "live_typing": False, "apps": {"foot": {"action": "clean"}}},
+        )
+        self.assertEqual(
+            tomllib.loads(dc.edit_live_typing(updated, True)),
+            {"pause_media": False, "live_typing": True, "apps": {"foot": {"action": "clean"}}},
+        )
+
+
 class Read(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -99,33 +113,42 @@ class Read(unittest.TestCase):
 
     def test_a_malformed_entry_affects_only_its_app(self):
         self.write('[apps]\nSlack = { action = "ghostwriter", screenshot = true }\nOld = "ghostwriter"\n')
-        self.assertEqual(dc.apps(self.path), {"apps": {"Slack": ENTRY}, "invalid": ["Old"], "pause_media": True})
+        self.assertEqual(
+            dc.apps(self.path),
+            {"apps": {"Slack": ENTRY}, "invalid": ["Old"], "pause_media": True, "live_typing": True},
+        )
         self.assertEqual(dc.lookup(self.path, "Slack"), ENTRY)
         self.assertEqual(dc.lookup(self.path, "Firefox"), {})
-        with self.assertRaisesRegex(dc.ConfigError, "Old"):
+        with self.assertRaises(dc.ConfigError) as ctx:
             dc.lookup(self.path, "Old")
+        self.assertNotIn("Old", str(ctx.exception))
 
     def test_a_missing_file_has_no_apps(self):
-        self.assertEqual(dc.apps(self.path), {"apps": {}, "invalid": [], "pause_media": True})
+        self.assertEqual(
+            dc.apps(self.path),
+            {"apps": {}, "invalid": [], "pause_media": True, "live_typing": True},
+        )
 
     def test_screenshot_defaults_to_off(self):
         self.write('[apps]\nfoot = { action = "clean" }\n')
         self.assertEqual(dc.lookup(self.path, "foot"), {"action": "clean", "screenshot": False})
 
     def test_start_info_combines_pause_media_and_lookup(self):
-        self.write('pause_media = false\n[apps]\nSlack = { action = "ghostwriter", screenshot = true }\nBad = "x"\n')
+        self.write('pause_media = false\nlive_typing = false\n[apps]\nSlack = { action = "ghostwriter", screenshot = true }\nBad = "x"\n')
         self.assertEqual(
             dc.start_info(self.path, "Slack"),
-            {"pause_media": False, "app": ENTRY, "error": ""},
+            {"pause_media": False, "live_typing": False, "app": ENTRY, "error": ""},
         )
         self.assertEqual(
             dc.start_info(self.path, "Firefox"),
-            {"pause_media": False, "app": {}, "error": ""},
+            {"pause_media": False, "live_typing": False, "app": {}, "error": ""},
         )
         bad = dc.start_info(self.path, "Bad")
         self.assertFalse(bad["pause_media"])
+        self.assertFalse(bad["live_typing"])
         self.assertEqual(bad["app"], {})
-        self.assertIn("Bad", bad["error"])
+        self.assertIn("not valid", bad["error"])
+        self.assertNotIn("Bad", bad["error"])
 
     # Which apps send screenshots to an agent is the user's own business, even
     # in a file an older setup left readable by others.
@@ -152,6 +175,15 @@ class Read(unittest.TestCase):
             self.assertEqual(tomllib.load(f), {"pause_media": False, "apps": {"foot": {"action": "clean"}}})
         with self.assertRaises(dc.ConfigError):
             dc.main(["pause-media", self.path, "maybe"])
+
+    def test_live_typing_switch_defaults_on_and_persists(self):
+        self.assertIs(dc.live_typing({}), True)
+        self.write('[apps]\nfoot = { action = "clean" }\n')
+        dc.main(["live-typing", self.path, "off"])
+        with open(self.path, "rb") as f:
+            self.assertEqual(tomllib.load(f), {"live_typing": False, "apps": {"foot": {"action": "clean"}}})
+        with self.assertRaises(dc.ConfigError):
+            dc.main(["live-typing", self.path, "maybe"])
 
     def test_map_refuses_an_option_as_the_action_or_no_class(self):
         with self.assertRaises(dc.ConfigError):
