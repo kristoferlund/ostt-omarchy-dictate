@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - Streaming dictation support for streaming-capable local OSTT models (`ostt transcribe - --stream --format jsonl`). Audio pipes straight from `ffmpeg` into OSTT while you speak so transcription finishes with near-zero delay when you stop.
@@ -14,6 +16,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - Requires OSTT 0.0.38, which adds streaming transcription. The setup offers to update an older OSTT. With an older OSTT, dictation keeps working, recording first and transcribing when you stop.
+- Dictation pastes or types only when it can confirm that the window you started in is still focused. When it cannot, the text goes to the clipboard and a notification tells you. This includes older OSTT versions without `ostt paste`.
+- While you dictate with **Type while speaking**, switching to another window pauses typing. Returning catches up the missing words. If dictation ends while another window is focused, the full text goes to the clipboard.
+
+### Security
+
+- Notifications no longer show window class names, URLs, or error output from agents and commands, which can carry private details.
+- Temporary transcript and log files are removed when dictation is cancelled or starts again.
+- A screenshot for a processing action is taken only when the starting window is confirmed.
+- Self-update checks that the update is a fast-forward of the installed version and validates the commit it records.
 
 ## [0.2.0] - 2026-12-02
 
@@ -87,6 +98,7 @@ Initial release.
 - Actions on an agent that takes the prompt as a command-line argument, such as GitHub Copilot, are never run, since other users on the computer could read your words there. Apps set to one are dictated without it, with a notification.
 - `ostt-dictate`, the recorder behind the keys, popup and widget, with `status --json --follow` for other tools.
 
+[0.3.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.0
 [0.2.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.2.0
 [0.1.3]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.2
