@@ -28,6 +28,8 @@
   "screenshot.description": "La acción también ve la ventana tal como está al empezar el dictado.",
   "media.label": "Pausar multimedia al grabar",
   "media.description": "La música y los videos que se reproducen se pausan mientras hablas y siguen cuando terminas.",
+  "liveTyping.label": "Escribir mientras hablas",
+  "liveTyping.description": "Escribe las palabras en la ventana activa conforme hablas cuando hay un modelo de streaming seleccionado. Desactívalo para pegar al terminar.",
   "tooltip.update": "Hay una actualización de OSTT Dictation. Haz clic derecho para actualizar.",
   "update.header": "ACTUALIZACIÓN",
   "update.description": "Hay una nueva versión de OSTT Dictation. Al actualizar verás qué hay de nuevo y después se reinicia el shell para cargarla.",

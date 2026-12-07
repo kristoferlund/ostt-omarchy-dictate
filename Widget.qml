@@ -51,6 +51,8 @@ Panel {
   property string appsError: ""
   // Whether recording pauses the media players that are playing.
   property bool pauseMedia: true
+  // Whether streaming models type committed words live into the focused window.
+  property bool liveTyping: true
   // A change that could not be saved; kept until the next one succeeds, as
   // reloading the list afterwards would otherwise hide it.
   property string mapError: ""
@@ -102,7 +104,7 @@ Panel {
   }
 
   function run(action) {
-    if (root.bar) root.bar.run("ostt-dictate " + action)
+    Util.execArgv(["ostt-dictate", action])
   }
 
   // Runs the plugin's install, then the setup, in Omarchy's floating
@@ -161,6 +163,7 @@ Panel {
     root.apps = apps
     root.appsError = String(data.error || "")
     root.pauseMedia = data.pauseMedia !== false
+    root.liveTyping = data.liveTyping !== false
     root.appsLoaded = true
   }
 
@@ -169,7 +172,8 @@ Panel {
     mapProc.lastExitCode = 0
     mapProc.errFinished = false
     mapProc.errText = ""
-    mapProc.pendingInput = input
+    mapProc.hasPendingInput = input !== null && input !== undefined
+    mapProc.pendingInput = mapProc.hasPendingInput ? String(input) : ""
     mapProc.command = command
     mapProc.running = true
   }
@@ -230,11 +234,16 @@ Panel {
 
   function togglePauseMedia() {
     if (root.changing) return
-    root.startMap(["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"], "")
+    root.startMap(["ostt-dictate", "pause-media", root.pauseMedia ? "off" : "on"], null)
+  }
+
+  function toggleLiveTyping() {
+    if (root.changing) return
+    root.startMap(["ostt-dictate", "live-typing", root.liveTyping ? "off" : "on"], null)
   }
 
   // Keyboard navigation: every row, then the enabled options and switch of the
-  // expanded one, then the media switch.
+  // expanded one, then the media and live typing switches.
   function navKey(kind, appClass, value) {
     return [kind, appClass, value || ""].join("\u001f")
   }
@@ -254,6 +263,7 @@ Panel {
         keys.push(root.navKey("screenshot", appClass))
     }
     keys.push(root.navKey("pauseMedia"))
+    keys.push(root.navKey("liveTyping"))
     return keys
   }
 
@@ -279,6 +289,7 @@ Panel {
     else if (parts[0] === "option") root.chooseAction(parts[1], parts[2])
     else if (parts[0] === "screenshot") root.toggleScreenshot(parts[1])
     else if (parts[0] === "pauseMedia") root.togglePauseMedia()
+    else if (parts[0] === "liveTyping") root.toggleLiveTyping()
   }
 
   // Scrolls the card so the item under the cursor is in view.
@@ -376,6 +387,7 @@ Panel {
   Process {
     id: mapProc
     property string pendingInput: ""
+    property bool hasPendingInput: false
     property bool exited: false
     property int lastExitCode: 0
     property bool errFinished: false
@@ -388,9 +400,10 @@ Panel {
     }
 
     onStarted: {
-      if (pendingInput !== "") {
+      if (hasPendingInput) {
         write(pendingInput + "\n")
         pendingInput = ""
+        hasPendingInput = false
       }
     }
     stderr: StdioCollector {
@@ -411,6 +424,7 @@ Panel {
     onRunningChanged: {
       if (!running && !exited) {
         pendingInput = ""
+        hasPendingInput = false
         root.mapError = strings.t("apps.saveFailed")
         appsProc.running = true
       }
@@ -658,6 +672,22 @@ Panel {
             fontFamily: root.barFontFamily
             titleSize: Style.font.bodySmall
             onClicked: root.togglePauseMedia()
+          }
+
+          Toggle {
+            id: liveTypingToggle
+            readonly property string key: root.navKey("liveTyping")
+            width: parent.width
+            hasCursor: root.cursorActive && root.cursorKey === key
+            onHasCursorChanged: if (hasCursor && root.cursorFromKeyboard) root.reveal(liveTypingToggle)
+            onHovered: function(isHovered) { if (isHovered) root.pointAt(key) }
+            label: strings.t("liveTyping.label")
+            description: strings.t("liveTyping.description")
+            checked: root.liveTyping
+            foreground: root.barForeground
+            fontFamily: root.barFontFamily
+            titleSize: Style.font.bodySmall
+            onClicked: root.toggleLiveTyping()
           }
         }
       }

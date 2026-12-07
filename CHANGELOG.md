@@ -4,6 +4,17 @@ All notable changes to OSTT Dictation for Omarchy are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version in `manifest.json` matches the latest release.
 
+## [Unreleased]
+
+### Added
+
+- Streaming dictation support for streaming-capable local OSTT models (`ostt transcribe - --stream --format jsonl`). Audio pipes straight from `ffmpeg` into OSTT while you speak so transcription finishes with near-zero delay when you stop.
+- **Type while speaking** switch in the bar card (`live_typing` in `dictate.toml`, on by default): types committed words directly into the focused window over `wtype -` stdin (keeping words out of process arguments), with per-chunk window focus checks, clipboard fallback on window switch, and `ostt paste` fallback if `wtype` fails. Turn it off to stream silently and paste once you stop. Apps with a processing action always stream silently in the background before processing and pasting.
+
+### Changed
+
+- Requires OSTT 0.0.38, which adds streaming transcription. The setup offers to update an older OSTT. With an older OSTT, dictation keeps working, recording first and transcribing when you stop.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
