@@ -28,7 +28,7 @@ already use, reads the window and writes the reply.
 ## Requirements
 
 - Omarchy 4.5 or later
-- OSTT 0.0.37 or later; the setup installs or updates OSTT if needed
+- OSTT 0.0.38 or later; the setup installs or updates OSTT if needed
 - For context-aware dictation, an agent CLI you are signed in to that reads the prompt from stdin, so other users on the computer cannot see your words: Claude Code, Codex, OpenCode, Gemini CLI and others, but not GitHub Copilot. `ostt agent list` shows them
 
 ## Install
