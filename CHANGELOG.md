@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-08
+
 ### Changed
 
 - The setup and plugin updates offer a newer OSTT release from the AUR when one is out, even if your OSTT is new enough for dictation, so new models (such as Cohere Transcribe in OSTT 0.0.40) and fixes reach you. You can skip it. Before, they updated OSTT only when it was older than the plugin needs.
@@ -114,6 +116,7 @@ Initial release.
 - Actions on an agent that takes the prompt as a command-line argument, such as GitHub Copilot, are never run, since other users on the computer could read your words there. Apps set to one are dictated without it, with a notification.
 - `ostt-dictate`, the recorder behind the keys, popup and widget, with `status --json --follow` for other tools.
 
+[0.3.2]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.2
 [0.3.1]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.1
 [0.3.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.0
 [0.2.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.2.0
