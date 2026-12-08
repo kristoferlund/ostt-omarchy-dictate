@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Updating the plugin now also offers to update OSTT when the new version needs a newer one. Before, the update named the OSTT it required but left the older OSTT in place.
+- When your OSTT is older than the plugin needs, dictation tells you once, with how to update it. This also covers updates from 0.3.0 and earlier, which do not offer the OSTT update yet.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

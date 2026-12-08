@@ -44,6 +44,7 @@ class OsttDictateIntegration(unittest.TestCase):
             "XDG_RUNTIME_DIR": self.runtime,
             "XDG_CONFIG_HOME": self.config_home,
             "HOME": self.home,
+            "XDG_CACHE_HOME": os.path.join(self.home, ".cache"),
             "STUB_STATE": self.state,
         }
 
@@ -75,6 +76,12 @@ class OsttDictateIntegration(unittest.TestCase):
         self.set_state("transcribe_exit", "0")
         self.set_state("process_out", "Polished words\n")
         self.set_state("process_exit", "0")
+        # The stub OSTT is older than the plugin needs: mark its outdated
+        # notice as shown, so only the tests for it see the notice.
+        self.outdated_notice = os.path.join(self.home, ".cache", "ostt-dictate", "outdated-notice")
+        os.makedirs(os.path.dirname(self.outdated_notice), exist_ok=True)
+        with open(self.outdated_notice, "w", encoding="utf-8") as f:
+            f.write("0.0.36\n")
 
     def tearDown(self):
         # Ensure no stub background recorder or worker survives a test.
@@ -580,6 +587,22 @@ exit 1
         self.assertRegex(calls, r"(?m)^process -- 1 ghostwriter$")
         self.assertIsNone(self.read_state("process_stdin"))
         self.assertEqual(self.read_state("paste.log"), "Polished words")
+
+    def test_outdated_ostt_is_noticed_once_per_version(self):
+        os.unlink(self.outdated_notice)
+        self.set_state("ostt_version", "0.0.37-vulkan")
+        for _ in range(2):
+            self.assertEqual(self.run_dictate("start").returncode, 0)
+            self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        notices = [n for n in (self.read_state("notify.log") or "").splitlines() if "OSTT needs an update" in n]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("you have 0.0.37", notices[0])
+
+        self.set_state("ostt_version", "0.0.38")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        notices = [n for n in (self.read_state("notify.log") or "").splitlines() if "OSTT needs an update" in n]
+        self.assertEqual(len(notices), 1)
 
     def test_status_follow_emits_transitions(self):
         proc = subprocess.Popen(
