@@ -1,9 +1,10 @@
 #!/bin/bash
 
 # Updates OSTT Dictation: shows what is new, then lets omarchy plugin update
-# move the checkout to the new version, links any new scripts, and restarts
-# the shell so the new widget and popup are loaded. The bar widget runs this
-# in a floating terminal when an update is available.
+# move the checkout to the new version, links any new scripts, offers to update
+# OSTT if the new version needs a newer one, and restarts the shell so the new
+# widget and popup are loaded. The bar widget runs this in a floating terminal
+# when an update is available.
 
 set -e
 
@@ -97,6 +98,13 @@ main() {
     exit 1
   fi
   ok "Linked the new scripts."
+
+  # The new version may need a newer OSTT. Its setup offers to update an older
+  # one and stays quiet otherwise. Declining or a failed update leaves the
+  # plugin updated: dictation still works with the older OSTT.
+  if ! "$repo/bin/omarchy-install-dictation-ostt" --ostt-only; then
+    step "To try again, choose {{Setup > Defaults > Dictation > OSTT}}."
+  fi
 
   # The shell keeps the QML it has loaded; restarting it loads the new widget
   # and popup. This terminal is not part of the shell, so it stays open.

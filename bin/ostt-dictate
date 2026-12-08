@@ -53,6 +53,8 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/ostt/dictate.toml"
 lib="$(dirname "$(readlink -f "$0")")/../lib"
 # shellcheck source=lib/ostt-error.sh
 source "$lib/ostt-error.sh"
+# shellcheck source=lib/ostt-version.sh
+source "$lib/ostt-version.sh"
 
 # Reads and edits dictate.toml; see lib/dictate_config.py.
 config_tool() {
@@ -414,6 +416,21 @@ start() {
   if [[ $should_pause != false ]]; then
     timeout -k 1 2 "$0" __pause-media --force 8>&-
   fi
+  outdated_notice
+}
+
+# Tells you once per OSTT version when OSTT is older than this plugin needs.
+# A plugin update offers to update OSTT, but updates from 0.3.0 and earlier
+# do not, and an OSTT that is not from the AUR is not updated with Omarchy.
+outdated_notice() {
+  local version cache seen
+  version=$(ostt_version) || return 0
+  ostt_at_least "$ostt_min_version" && return 0
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/ostt-dictate"
+  seen="$cache/outdated-notice"
+  [[ $(cat "$seen" 2>/dev/null) == "$version" ]] && return 0
+  mkdir -p "$cache" && printf '%s\n' "$version" >"$seen"
+  notify "OSTT needs an update" "OSTT Dictation needs OSTT $ostt_min_version or later; you have $version. Run 'omarchy update', or choose Setup > Defaults > Dictation > OSTT."
 }
 
 stop() {
@@ -577,16 +594,6 @@ transcribe_legacy() {
       return 1
       ;;
   esac
-}
-
-# True if the installed OSTT is version $1 or later.
-ostt_at_least() {
-  local version
-  version=$(ostt --version 2>/dev/null) || return 1
-  version=${version#ostt }
-  version=${version%%-*}
-  [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
-  [[ $(printf '%s\n' "$1" "$version" | LC_ALL=C sort -V | head -n 1) == "$1" ]]
 }
 
 # The background half of stop: transcribe, optionally process, then paste if

@@ -5,11 +5,19 @@
 
 set -e
 
+# With --ostt-only (after a plugin update), only offers to bring an older OSTT
+# up to the version this plugin needs, and does nothing if OSTT is missing or
+# already new enough.
+ostt_only=""
+[[ ${1:-} == --ostt-only ]] && ostt_only=1
+
 repo="$(dirname "$(realpath "$0")")/.."
 # shellcheck source=lib/ui.sh
 source "$repo/lib/ui.sh"
 # shellcheck source=lib/ostt-error.sh
 source "$repo/lib/ostt-error.sh"
+# shellcheck source=lib/ostt-version.sh
+source "$repo/lib/ostt-version.sh"
 
 # Runs a package install behind a spinner, with its output in a log, and shows
 # the end of that log if it fails. sudo asks for the password first, where the
@@ -65,20 +73,9 @@ current_model() {
   printf '%s\n' "$m"
 }
 
-# The oldest OSTT dictation fully works with: 0.0.36 adds `ostt paste` and
-# `ostt model current`, which dictation and this setup rely on, 0.0.37
-# `ostt process -`, so processing gets exactly the dictated text, and 0.0.38
-# streaming transcription (`ostt transcribe - --stream`).
-min_version=0.0.38
-
-# True if OSTT is $min_version or later.
+# True if OSTT is the version the plugin needs, or later.
 ostt_current() {
-  local version
-  version=$(ostt --version 2>/dev/null) || return 1
-  version=${version#ostt }
-  version=${version%%-*}
-  [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
-  [[ $(printf '%s\n' "$min_version" "$version" | LC_ALL=C sort -V | head -n 1) == "$min_version" ]]
+  ostt_at_least "$ostt_min_version"
 }
 
 has_action() {
@@ -345,16 +342,24 @@ local_model() {
   esac
 }
 
-echo
-printf '%s%sOSTT dictation%s\n' "$accent" "$bold" "$reset"
-say "This sets up OSTT as your dictation: it installs OSTT, gets a speech model and makes OSTT the dictation used by Omarchy's dictation keys."
+if [[ $ostt_only ]]; then
+  if omarchy-cmd-missing ostt || ostt_current; then
+    exit 0
+  fi
+  stopped="OSTT was not updated. Dictation keeps working, but records first and transcribes when you stop. To update OSTT later, choose {{Setup > Defaults > Dictation > OSTT}}."
+else
+  stopped="Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+  echo
+  printf '%s%sOSTT dictation%s\n' "$accent" "$bold" "$reset"
+  say "This sets up OSTT as your dictation: it installs OSTT, gets a speech model and makes OSTT the dictation used by Omarchy's dictation keys."
+fi
 
 section "OSTT"
 if omarchy-cmd-missing ostt; then
   say "OSTT turns your speech into text. It is installed as **$package** from the AUR, and updates with Omarchy."
   echo
   if ! confirm "Install OSTT now?"; then
-    step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+    step "$stopped"
     exit 0
   fi
   if ! install_ostt; then
@@ -364,10 +369,7 @@ if omarchy-cmd-missing ostt; then
   hash -r
   ok "Installed OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //')."
 elif ! ostt_current; then
-  version=$(ostt --version 2>/dev/null)
-  version=${version#ostt }
-  # Without the build suffix, e.g. 0.0.35 for 0.0.35-vulkan.
-  version=${version%%-*}
+  version=$(ostt_version) || version=unknown
   # Another OSTT package conflicts with $package and is replaced with it.
   installed=$(pacman -Qqo /usr/bin/ostt 2>/dev/null) || installed=""
   # OSTT's install script puts ostt in ~/.local/bin, which can come before
@@ -385,10 +387,10 @@ elif ! ostt_current; then
   fi
   if (( ${#replaced[@]} == 0 )); then
     # $package itself, only older: update it in place.
-    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can update **$package** from the AUR."
+    say "Your OSTT is version $version. Dictation needs **$ostt_min_version** or later. This can update **$package** from the AUR."
     echo
     if ! confirm "Update OSTT now?"; then
-      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      step "$stopped"
       exit 0
     fi
     if ! install_ostt; then
@@ -403,10 +405,10 @@ elif ! ostt_current; then
       systemctl --user restart ostt-daemon 2>/dev/null || true
     fi
   else
-    say "Your OSTT is version $version. Dictation needs **$min_version** or later. The setup can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
+    say "Your OSTT is version $version. Dictation needs **$ostt_min_version** or later. This can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
     echo
     if ! confirm "Replace your OSTT?"; then
-      step "Setup stopped. To continue later, click OSTT's microphone in the bar, or choose {{Setup > Defaults > Dictation > OSTT}}."
+      step "$stopped"
       exit 0
     fi
     if ! install_ostt; then
@@ -430,6 +432,7 @@ elif ! ostt_current; then
 else
   ok "OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //') is installed."
 fi
+[[ $ostt_only ]] && exit 0
 
 if ! install_helpers; then
   failed "Could not install what dictation needs besides OSTT."
