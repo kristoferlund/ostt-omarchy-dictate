@@ -5,9 +5,9 @@
 
 set -e
 
-# With --ostt-only (after a plugin update), only offers to bring an older OSTT
-# up to the version this plugin needs, and does nothing if OSTT is missing or
-# already new enough.
+# With --ostt-only (after a plugin update), only offers to update OSTT: to the
+# version this plugin needs, or to a newer release of its AUR package. Does
+# nothing if OSTT is missing or already the latest.
 ostt_only=""
 [[ ${1:-} == --ostt-only ]] && ostt_only=1
 
@@ -281,16 +281,38 @@ stray_files() {
 # Installs $package, replacing another OSTT package in the same transaction
 # (they conflict) so a failed download or build leaves the existing OSTT.
 install_ostt() {
-  local stray=()
+  local pkg=${1:-$package} stray=()
   mapfile -t stray < <(stray_files)
   if (( ${#stray[@]} > 0 )); then
     sudo -v -p "Your password, to install packages: " || return 1
     say "Removing old OSTT files that no package owns, which would block the install: $(printf '{{%s}} ' "${stray[@]}")"
     sudo rm -f -- "${stray[@]}" || return 1
   fi
-  install_quietly "Installing $package from the AUR. Building it can take a minute…" \
-    yay -S --noconfirm --needed --useask -- "$package" || return 1
-  pacman -Q -- "$package" >/dev/null 2>&1
+  install_quietly "Installing $pkg from the AUR. Building it can take a minute…" \
+    yay -S --noconfirm --needed --useask -- "$pkg" || return 1
+  pacman -Q -- "$pkg" >/dev/null 2>&1
+}
+
+# The version of an AUR package without its release, e.g. 0.0.40 for
+# 0.0.40-1, or nothing if the AUR cannot be reached.
+aur_version() {
+  curl -fsS --max-time 5 --get --data-urlencode "arg[]=$1" \
+    https://aur.archlinux.org/rpc/v5/info 2>/dev/null |
+    jq -r '.results[0].Version // empty' 2>/dev/null | sed 's/-[^-]*$//'
+}
+
+# True if version $1 is newer than version $2.
+newer_version() {
+  [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | LC_ALL=C sort -V | tail -n 1) == "$1" ]]
+}
+
+# A running daemon is still the old OSTT after an update in place. Only a
+# local model uses it.
+restart_daemon() {
+  if local_model "$(current_model 2>/dev/null)" &&
+    ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
+    systemctl --user restart ostt-daemon 2>/dev/null || true
+  fi
 }
 
 # Installs what ostt-dictate needs besides OSTT: ffmpeg records, Python reads
@@ -342,8 +364,24 @@ local_model() {
   esac
 }
 
+# An OSTT new enough for dictation, from one of OSTT's AUR packages, may still
+# have a newer release: offer it, so a setup or plugin update brings OSTT's
+# newest models and fixes. Set to that version when there is one.
+latest="" installed_pkg=""
+if ! omarchy-cmd-missing ostt && ostt_current; then
+  installed_pkg=$(pacman -Qqo "$(command -v ostt)" 2>/dev/null) || installed_pkg=""
+  case $installed_pkg in
+    ostt | ostt-bin | ostt-cuda-bin | ostt-vulkan-bin)
+      latest=$(aur_version "$installed_pkg")
+      if [[ ! $latest ]] || ! newer_version "$latest" "$(ostt_version)"; then
+        latest=""
+      fi
+      ;;
+  esac
+fi
+
 if [[ $ostt_only ]]; then
-  if omarchy-cmd-missing ostt || ostt_current; then
+  if omarchy-cmd-missing ostt || { ostt_current && [[ ! $latest ]]; }; then
     exit 0
   fi
   stopped="OSTT was not updated. Dictation keeps working, but records first and transcribes when you stop. To update OSTT later, choose {{Setup > Defaults > Dictation > OSTT}}."
@@ -399,11 +437,7 @@ elif ! ostt_current; then
     fi
     hash -r
     ok "Updated OSTT to $(ostt --version 2>/dev/null | sed 's/^ostt //')."
-    # A running daemon is still the old version.
-    if local_model "$(current_model 2>/dev/null)" &&
-      ostt daemon status 2>/dev/null | grep -q "Service: installed"; then
-      systemctl --user restart ostt-daemon 2>/dev/null || true
-    fi
+    restart_daemon
   else
     say "Your OSTT is version $version. Dictation needs **$ostt_min_version** or later. This can replace ${replaced[0]}${replaced[1]:+ and ${replaced[1]}} with **$package** from the AUR, which then updates with Omarchy."
     echo
@@ -428,6 +462,20 @@ elif ! ostt_current; then
       ostt daemon install >/dev/null || true
       systemctl --user restart ostt-daemon 2>/dev/null || true
     fi
+  fi
+elif [[ $latest ]]; then
+  version=$(ostt_version)
+  say "OSTT **$latest** is out, with the newest models and fixes. You have $version. This can update **$installed_pkg** from the AUR."
+  echo
+  if ! confirm "Update OSTT now?"; then
+    step "Keeping OSTT $version, which dictation works with. {{omarchy update}} updates it later."
+  elif install_ostt "$installed_pkg"; then
+    hash -r
+    ok "Updated OSTT to $(ostt --version 2>/dev/null | sed 's/^ostt //')."
+    restart_daemon
+  else
+    failed "OSTT could not be updated. Your OSTT $version is still there, and dictation works with it."
+    [[ $ostt_only ]] && exit 1
   fi
 else
   ok "OSTT $(ostt --version 2>/dev/null | sed 's/^ostt //') is installed."

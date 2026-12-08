@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The setup and plugin updates offer a newer OSTT release from the AUR when one is out, even if your OSTT is new enough for dictation, so new models (such as Cohere Transcribe in OSTT 0.0.40) and fixes reach you. You can skip it. Before, they updated OSTT only when it was older than the plugin needs.
+
 ## [0.3.1] - 2026-12-08
 
 ### Changed
