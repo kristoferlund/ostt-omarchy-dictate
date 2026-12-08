@@ -191,7 +191,7 @@ switch for pausing media while recording.
 When a new version is available, a dot appears on the microphone in the bar.
 Right-click it and choose **Update**. A terminal shows what is new, and asks
 before it updates the plugin. It then links any new scripts, offers to update
-OSTT if the new version needs a newer one, and restarts the shell, so the new
+OSTT when a newer release is out, and restarts the shell, so the new
 widget and popup are loaded. The plugin checks for a new version a
 minute after the shell starts, then every six hours.
 
@@ -209,9 +209,12 @@ To update from a terminal instead:
 nor restarts the shell, so the old widget and popup stay loaded until you run
 `omarchy restart shell`.
 
-OSTT itself is a package, and updates with `omarchy update`. If your OSTT is
-older than the plugin needs, dictation tells you once and keeps working:
-recording first and transcribing when you stop.
+OSTT itself is a package, and updates with `omarchy update`. The setup
+(**Setup > Defaults > Dictation > OSTT**) and plugin updates also offer a
+newer OSTT release from the AUR when there is one, so you get its newest
+models and fixes; you can skip it. If your OSTT is older than the plugin
+needs, dictation tells you once and keeps working: recording first and
+transcribing when you stop.
 
 ## Remove
 

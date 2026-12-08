@@ -1,5 +1,6 @@
 """Tests for `omarchy-install-dictation-ostt --ostt-only`, which the plugin's
-update runs to bring an older OSTT up to the version the plugin needs.
+update runs to bring an older OSTT up to the version the plugin needs, or to
+a newer release of its AUR package.
 
 Run with: python3 -m unittest discover -s tests -v
 """
@@ -48,7 +49,7 @@ exec "$@"
     # ostt-bin is installed and owns everything; there is no CUDA.
     "pacman": """#!/bin/bash
 case "$1" in
-  -Qqo) [[ $2 == /usr/bin/ostt ]] && echo ostt-bin; exit 0 ;;
+  -Qqo) [[ $2 == */bin/ostt ]] && echo ostt-bin; exit 0 ;;
   -Q) [[ ${2:-} == cuda ]] && exit 1; exit 0 ;;
 esac
 """,
@@ -56,6 +57,13 @@ esac
 printf '%s\\n' "$*" >>"$STUB_STATE/yay.log"
 [[ -f $STUB_STATE/yay_fail ]] && exit 1
 cp "$STUB_STATE/new_version" "$STUB_STATE/ostt_version"
+""",
+    # The AUR's RPC, answering with the version in $STUB_STATE/aur_version,
+    # or unreachable without it.
+    "curl": """#!/bin/bash
+printf '%s\\n' "$*" >>"$STUB_STATE/curl.log"
+[[ -f $STUB_STATE/aur_version ]] || exit 7
+printf '{"results":[{"Version":"%s-1"}]}\\n' "$(cat "$STUB_STATE/aur_version")"
 """,
     # The sudo keepalive's sleep would hold the test's output pipe open.
     "sleep": "#!/bin/bash\nexec /usr/bin/sleep 0.01\n",
@@ -150,6 +158,50 @@ class SetupOsttOnly(unittest.TestCase):
         self.assertIsNone(self.read_state("yay.log"))
 
     def test_failed_update_exits_nonzero(self):
+        self.set_state("yay_fail", "")
+        res = self.run_setup()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("OSTT could not be updated", res.stdout)
+
+    def test_a_newer_release_is_offered_and_installed(self):
+        self.set_state("ostt_version", f"{MIN_VERSION}-vulkan")
+        self.set_state("aur_version", "9.9.9")
+        self.set_state("new_version", "9.9.9")
+        res = self.run_setup()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("arg[]=ostt-bin", self.read_state("curl.log"))
+        self.assertIn(f"OSTT 9.9.9 is out", res.stdout)
+        self.assertIn(f"You have {MIN_VERSION}", res.stdout)
+        self.assertIn("Update OSTT now?", self.read_state("gum.log"))
+        self.assertIn("ostt-bin", self.read_state("yay.log"))
+        self.assertIn("Updated OSTT to 9.9.9", res.stdout)
+        self.assertIn("restart ostt-daemon", self.read_state("systemctl.log") or "")
+
+    def test_declining_a_newer_release_keeps_ostt_and_succeeds(self):
+        self.set_state("ostt_version", MIN_VERSION)
+        self.set_state("aur_version", "9.9.9")
+        self.set_state("confirm", "1")
+        res = self.run_setup()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"Keeping OSTT {MIN_VERSION}", res.stdout)
+        self.assertIsNone(self.read_state("yay.log"))
+
+    def test_the_latest_release_or_an_unreachable_aur_is_quiet(self):
+        self.set_state("ostt_version", MIN_VERSION)
+        for aur in (MIN_VERSION, None):
+            if aur:
+                self.set_state("aur_version", aur)
+            else:
+                os.unlink(os.path.join(self.state, "aur_version"))
+            res = self.run_setup()
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "")
+            self.assertIsNone(self.read_state("gum.log"))
+            self.assertIsNone(self.read_state("yay.log"))
+
+    def test_a_failed_update_to_a_newer_release_exits_nonzero(self):
+        self.set_state("ostt_version", MIN_VERSION)
+        self.set_state("aur_version", "9.9.9")
         self.set_state("yay_fail", "")
         res = self.run_setup()
         self.assertNotEqual(res.returncode, 0)
