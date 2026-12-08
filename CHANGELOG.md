@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
 ### Changed
 
 - **Type while speaking** is now off by default, and stays off if `dictate.toml` cannot be read. A virtual keyboard types into whichever window has focus, so typing live is something you turn on. If you turned it on before, it stays on. Turn it on in the bar card, or set `live_typing = true` in `dictate.toml`.
@@ -108,6 +110,7 @@ Initial release.
 - Actions on an agent that takes the prompt as a command-line argument, such as GitHub Copilot, are never run, since other users on the computer could read your words there. Apps set to one are dictated without it, with a notification.
 - `ostt-dictate`, the recorder behind the keys, popup and widget, with `status --json --follow` for other tools.
 
+[0.3.1]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.1
 [0.3.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.0
 [0.2.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.2.0
 [0.1.3]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.1.3
