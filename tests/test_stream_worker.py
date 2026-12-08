@@ -168,7 +168,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: "0x111",
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["ostt works", " great"])
+        self.assertEqual(typed_chunks, ["ostt", " works", " great"])
         self.assertEqual(res["outcome"], "done")
 
         # Complete rewrite does not duplicate the whole sentence.
@@ -184,7 +184,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: "0x111",
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["foo bar"])
+        self.assertEqual(typed_chunks, ["foo", " bar"])
         self.assertEqual(res2["outcome"], "done")
 
     def test_empty_final_or_missing_final_is_done(self):
@@ -212,7 +212,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: "0x111",
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["Hello", ", world", "!"])
+        self.assertEqual(typed_chunks, ["Hello", ",", " world", "!"])
         self.assertEqual(res["outcome"], "done")
 
     def test_unicode_casefold_length_change_slices_suffix_accurately(self):
@@ -264,7 +264,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: next(windows, "0x111"),
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["First", " second third fourth", "."])
+        self.assertEqual(typed_chunks, ["First", " second", " third", " fourth", "."])
         self.assertEqual(res["outcome"], "done")
         self.assertEqual(res["typed"], "First second third fourth.")
         self.assertFalse(res["focus_changed"])
@@ -284,7 +284,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: next(windows, "0x111"),
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["First", " second third."])
+        self.assertEqual(typed_chunks, ["First", " second", " third."])
         self.assertEqual(res["outcome"], "done")
         self.assertEqual(res["typed"], "First second third.")
         self.assertFalse(res["focus_changed"])
@@ -304,7 +304,7 @@ class StreamWorkerTests(unittest.TestCase):
             query_window=lambda: next(windows, "0x111"),
             type_fn=lambda d: (typed_chunks.append(d) or True),
         )
-        self.assertEqual(typed_chunks, ["First second", "!"])
+        self.assertEqual(typed_chunks, ["First", " second", "!"])
         self.assertEqual(res["outcome"], "done")
         self.assertEqual(res["typed"], "First second!")
         self.assertFalse(res["focus_changed"])
@@ -344,6 +344,45 @@ class StreamWorkerTests(unittest.TestCase):
         self.assertEqual(res["outcome"], "clipboard_unverified_window")
         self.assertEqual(res["deliver_text"], "First second")
         self.assertFalse(res["focus_changed"])
+
+    def test_a_window_switch_mid_delta_stops_after_the_word_in_flight(self):
+        typed_chunks = []
+        windows = iter(["0x111", "0x111", "0x222", "0x222"])
+        lines = jsonl(
+            {"event": "partial", "committed": "one two three", "tentative": ""},
+            {"event": "final", "text": "one two three"},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, "0x222"),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["one", " two"])
+        self.assertEqual(res["outcome"], "clipboard_focus_changed")
+        self.assertEqual(res["deliver_text"], "one two three")
+
+    def test_a_window_switch_while_typing_the_final_suffix_copies_instead(self):
+        typed_chunks = []
+        # Partial typing, the final check, then the first suffix word; the
+        # switch comes before the second suffix word.
+        windows = iter(["0x111", "0x111", "0x111", "0x222"])
+        lines = jsonl(
+            {"event": "partial", "committed": "Hello", "tentative": ""},
+            {"event": "final", "text": "Hello big world"},
+        )
+        res = sw.process_stream(
+            lines,
+            live_typing=True,
+            target="0x111",
+            query_window=lambda: next(windows, "0x222"),
+            type_fn=lambda d: (typed_chunks.append(d) or True),
+        )
+        self.assertEqual(typed_chunks, ["Hello", " big"])
+        self.assertTrue(res["focus_changed"])
+        self.assertEqual(res["outcome"], "clipboard_focus_changed")
+        self.assertEqual(res["deliver_text"], "Hello big world")
 
 
 if __name__ == "__main__":

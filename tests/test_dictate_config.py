@@ -115,7 +115,7 @@ class Read(unittest.TestCase):
         self.write('[apps]\nSlack = { action = "ghostwriter", screenshot = true }\nOld = "ghostwriter"\n')
         self.assertEqual(
             dc.apps(self.path),
-            {"apps": {"Slack": ENTRY}, "invalid": ["Old"], "pause_media": True, "live_typing": True},
+            {"apps": {"Slack": ENTRY}, "invalid": ["Old"], "pause_media": True, "live_typing": False},
         )
         self.assertEqual(dc.lookup(self.path, "Slack"), ENTRY)
         self.assertEqual(dc.lookup(self.path, "Firefox"), {})
@@ -126,7 +126,7 @@ class Read(unittest.TestCase):
     def test_a_missing_file_has_no_apps(self):
         self.assertEqual(
             dc.apps(self.path),
-            {"apps": {}, "invalid": [], "pause_media": True, "live_typing": True},
+            {"apps": {}, "invalid": [], "pause_media": True, "live_typing": False},
         )
 
     def test_screenshot_defaults_to_off(self):
@@ -176,12 +176,18 @@ class Read(unittest.TestCase):
         with self.assertRaises(dc.ConfigError):
             dc.main(["pause-media", self.path, "maybe"])
 
-    def test_live_typing_switch_defaults_on_and_persists(self):
-        self.assertIs(dc.live_typing({}), True)
+    def test_live_typing_stays_off_when_the_config_cannot_be_read(self):
+        self.write('live_typing = true\n[apps\n')
+        self.assertIs(dc.start_info(self.path, "foot")["live_typing"], False)
+        self.write('live_typing = "yes"\n')
+        self.assertIs(dc.start_info(self.path, "foot")["live_typing"], False)
+
+    def test_live_typing_switch_defaults_off_and_persists(self):
+        self.assertIs(dc.live_typing({}), False)
         self.write('[apps]\nfoot = { action = "clean" }\n')
-        dc.main(["live-typing", self.path, "off"])
+        dc.main(["live-typing", self.path, "on"])
         with open(self.path, "rb") as f:
-            self.assertEqual(tomllib.load(f), {"live_typing": False, "apps": {"foot": {"action": "clean"}}})
+            self.assertEqual(tomllib.load(f), {"live_typing": True, "apps": {"foot": {"action": "clean"}}})
         with self.assertRaises(dc.ConfigError):
             dc.main(["live-typing", self.path, "maybe"])
 

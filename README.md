@@ -79,14 +79,19 @@ the top of `~/.config/ostt/dictate.toml`. It works with players that support
 MPRIS, which most do.
 
 When a streaming local model is selected in `ostt model`, OSTT streams audio
-live as you speak. With **Type while speaking** on (the default; toggle it in
-the widget's right-click menu or set `live_typing = false` in
-`~/.config/ostt/dictate.toml`), committed words are typed directly into the
-focused window via `wtype -`. Focus is re-checked before each chunk: if you
-switch to another window while speaking, live typing pauses so nothing leaks
-into the other app, then catches up automatically when you return to the
-original window (or copies the full transcript to the clipboard if you finish
-in a different window). If `wtype` fails, the plugin falls back to `ostt paste`.
+live as you speak. By default your words are pasted once you stop. Turn on
+**Type while speaking** in the widget's right-click menu, or set
+`live_typing = true` in `~/.config/ostt/dictate.toml`, to have words typed
+into the window you started in as you speak, via `wtype -`. Typing goes one
+word at a time, and the plugin checks before each word that this window still
+has focus. If you switch to another window while speaking, typing pauses, and
+it catches up when you return. If you finish in a different window, the full
+transcript goes to the clipboard instead. If `wtype` fails, the plugin falls
+back to `ostt paste`.
+
+Type while speaking is off by default because a virtual keyboard types into
+whichever window has focus: if you switch windows in the moment a word is
+being typed, that word can land in the other window.
 Apps with a processing action always stream silently in the background so your
 words are processed before pasting.
 

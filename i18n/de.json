@@ -29,7 +29,7 @@
   "media.label": "Medien während der Aufnahme pausieren",
   "media.description": "Laufende Musik und Videos pausieren, während du sprichst, und laufen weiter, wenn du aufhörst.",
   "liveTyping.label": "Beim Sprechen tippen",
-  "liveTyping.description": "Streamt Wörter direkt in das aktive Fenster, wenn ein Streaming-Modell gewählt ist. Ausschalten, um erst beim Stoppen einzufügen.",
+  "liveTyping.description": "Mit einem Streaming-Modell Wörter schon beim Sprechen tippen. Sie gehen in das Fenster, in dem du begonnen hast, pausieren, solange ein anderes Fenster aktiv ist, und holen auf, wenn du zurückkehrst. Aus: erst beim Stoppen einfügen.",
   "tooltip.update": "Ein Update für OSTT Dictation ist verfügbar. Rechtsklicke zum Aktualisieren.",
   "update.header": "UPDATE",
   "update.description": "Eine neue Version von OSTT Dictation ist verfügbar. Beim Aktualisieren siehst du, was neu ist; danach startet die Shell neu, um sie zu laden.",

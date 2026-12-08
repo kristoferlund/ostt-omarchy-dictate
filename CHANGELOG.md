@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **Type while speaking** is now off by default, and stays off if `dictate.toml` cannot be read. A virtual keyboard types into whichever window has focus, so typing live is something you turn on. If you turned it on before, it stays on. Turn it on in the bar card, or set `live_typing = true` in `dictate.toml`.
+- Type while speaking types one word at a time and checks before each word that the window you started in still has focus. Before, it checked once per chunk of words.
+
 ### Fixed
 
 - Updating the plugin now also offers to update OSTT when the new version needs a newer one. Before, the update named the OSTT it required but left the older OSTT in place.

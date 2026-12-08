@@ -1,5 +1,5 @@
 """Reads and edits dictate.toml for ostt-dictate: the [apps] table, pause_media
-(true unless set to false), and live_typing (true unless set to false).
+(true unless set to false), and live_typing (false unless set to true).
 
     dictate_config.py apps <config>              JSON {"apps": {class: entry}, "invalid": [class],
                                                  "pause_media": bool or null, "live_typing": bool or null}
@@ -9,7 +9,7 @@
     dictate_config.py map <config> (<class>|-|--stdin) [<action> [--screenshot]]
     dictate_config.py pause-media <config>       true or false; true if not valid
     dictate_config.py pause-media <config> on|off
-    dictate_config.py live-typing <config>       true or false; true if not valid
+    dictate_config.py live-typing <config>       true or false; false if not valid
     dictate_config.py live-typing <config> on|off
 
 An entry is {"action": str, "screenshot": bool}. Errors are printed as one
@@ -60,8 +60,10 @@ def pause_media(document):
 
 
 def live_typing(document):
-    """Whether streaming models type live into the focused app, or None if not valid."""
-    value = document.get("live_typing", True)
+    """Whether streaming models type live into the focused app, or None if not
+    valid. Off unless the user turns it on: typed keys go to whichever window
+    has focus, so it is opt-in."""
+    value = document.get("live_typing", False)
     return value if isinstance(value, bool) else None
 
 
@@ -97,9 +99,9 @@ def start_info(path, app):
     try:
         document = load(path)
     except ConfigError as e:
-        return {"pause_media": True, "live_typing": True, "app": {}, "error": str(e)}
+        return {"pause_media": True, "live_typing": False, "app": {}, "error": str(e)}
     pm = pause_media(document) is not False
-    lt = live_typing(document) is not False
+    lt = live_typing(document) is True
     if not app:
         return {"pause_media": pm, "live_typing": lt, "app": {}, "error": ""}
     value = document.get("apps", {}).get(app)
@@ -293,7 +295,7 @@ def main(args):
         case ["pause-media", *_]:
             raise ConfigError("Usage: ostt-dictate pause-media [on|off]")
         case ["live-typing", path]:
-            print(json.dumps(live_typing(load(path)) is not False))
+            print(json.dumps(live_typing(load(path)) is True))
         case ["live-typing", path, ("on" | "off") as value]:
             change(path, lambda text: edit_live_typing(text, value == "on"))
         case ["live-typing", *_]:

@@ -23,7 +23,7 @@
 #                         pause_media = false in the config
 #   ostt-dictate live-typing [on|off]
 #                         whether streaming models type live into the focused
-#                         window; on unless live_typing = false in the config
+#                         window; off unless live_typing = true in the config
 
 set -u
 # Recordings, screenshots and errors are readable only by you.
@@ -342,7 +342,7 @@ start() {
   fi
   [[ $addr ]] && printf '%s\n' "$addr" >"$target_file"
 
-  local should_pause=true should_live_typing=true action="" want_shot=false cfg_err="" info
+  local should_pause=true should_live_typing=false action="" want_shot=false cfg_err="" info
   if [[ -f $config ]]; then
     if info=$(config_tool start-info "$config" <<<"$class" 2>&1); then
       {
@@ -351,7 +351,7 @@ start() {
         read -r action
         read -r want_shot
         read -r cfg_err
-      } < <(jq -r '(if .pause_media == false then false else true end), (if .live_typing == false then false else true end), (.app.action // ""), (.app.screenshot == true), (.error // "")' <<<"$info" 2>/dev/null)
+      } < <(jq -r '(if .pause_media == false then false else true end), (.live_typing == true), (.app.action // ""), (.app.screenshot == true), (.error // "")' <<<"$info" 2>/dev/null)
     else
       cfg_err=$(first_line "${info:-Could not read $config.}")
     fi
@@ -671,13 +671,13 @@ stream_transcribe() {
   trap 'exit 143' TERM
   trap 'exit 130' INT
 
-  local action="" target="" live_setting="true"
+  local action="" target="" live_setting="false"
   read -r action 2>/dev/null <"$action_file" || true
   read -r target 2>/dev/null <"$target_file" || true
   read -r live_setting 2>/dev/null <"$live_typing_file" || true
 
   local worker_args=(--target="$target" --result="$stream_result")
-  [[ $live_setting != false && -z $action ]] && worker_args+=(--live-typing)
+  [[ $live_setting == true && -z $action ]] && worker_args+=(--live-typing)
   [[ -n $action ]] && worker_args+=(--has-action)
 
   local pipe_rc=() ostt_rc=0 worker_rc=0
@@ -838,7 +838,7 @@ update_check() {
 }
 
 apps() {
-  local clients workspaces mapped invalid actions error="" pause=true live=true
+  local clients workspaces mapped invalid actions error="" pause=true live=false
   # Only what the menu needs: window titles, app classes and errors must not
   # reach jq's arguments, which other users on the computer can read.
   clients=$(timeout -k 1 2 hyprctl clients -j 2>/dev/null | jq -c '[.[] | {class, workspace: {id: .workspace.id}}]' 2>/dev/null)
@@ -851,12 +851,12 @@ apps() {
     invalid=$(jq -r '.invalid | join(", ")' <<<"$mapped")
     [[ $invalid ]] && error="Not valid in $config, so dictated without context: $invalid"
     pause=$(jq '.pause_media != false' <<<"$mapped")
-    live=$(jq '.live_typing != false' <<<"$mapped")
+    live=$(jq '.live_typing == true' <<<"$mapped")
     if [[ ! $error ]] && jq -e '.pause_media == null' <<<"$mapped" >/dev/null; then
       error="pause_media in $config must be true or false; media is paused until it is."
     fi
     if [[ ! $error ]] && jq -e '.live_typing == null' <<<"$mapped" >/dev/null; then
-      error="live_typing in $config must be true or false; live typing stays on until it is."
+      error="live_typing in $config must be true or false; live typing stays off until it is."
     fi
     mapped=$(jq '.apps' <<<"$mapped")
   else

@@ -52,7 +52,7 @@ Panel {
   // Whether recording pauses the media players that are playing.
   property bool pauseMedia: true
   // Whether streaming models type committed words live into the focused window.
-  property bool liveTyping: true
+  property bool liveTyping: false
   // A change that could not be saved; kept until the next one succeeds, as
   // reloading the list afterwards would otherwise hide it.
   property string mapError: ""
@@ -163,7 +163,7 @@ Panel {
     root.apps = apps
     root.appsError = String(data.error || "")
     root.pauseMedia = data.pauseMedia !== false
-    root.liveTyping = data.liveTyping !== false
+    root.liveTyping = data.liveTyping === true
     root.appsLoaded = true
   }
 

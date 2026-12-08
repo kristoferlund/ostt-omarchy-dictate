@@ -642,6 +642,7 @@ exit 1
 
     def test_streaming_live_typing_types_deltas_over_stdin_and_final_suffix(self):
         self._enable_streaming_model()
+        self.assertEqual(self.run_dictate("live-typing", "on").returncode, 0)
         self.set_state("stream_partials", (
             json.dumps({"event": "partial", "committed": "Hello", "tentative": " wor"}) + "\n"
             + json.dumps({"event": "partial", "committed": "Hello world", "tentative": ""}) + "\n"
@@ -676,7 +677,7 @@ exit 1
 
     def test_streaming_with_live_typing_off_pastes_once_at_stop(self):
         self._enable_streaming_model()
-        self.assertEqual(self.run_dictate("live-typing", "off").returncode, 0)
+        # Off by default: opt-in, because typed keys go to whichever window has focus.
         apps_data = json.loads(self.run_dictate("apps").stdout)
         self.assertIs(apps_data["liveTyping"], False)
 

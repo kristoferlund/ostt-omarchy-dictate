@@ -29,7 +29,7 @@
   "media.label": "录音时暂停媒体",
   "media.description": "说话时暂停正在播放的音乐和视频，结束后继续播放。",
   "liveTyping.label": "边说边输入",
-  "liveTyping.description": "选择流式模型时，说话的同时将文字实时输入到当前窗口。关闭则在停止后一次性粘贴。",
+  "liveTyping.description": "使用流式模型时，边说边输入文字。文字只输入到开始听写的窗口；切换到其他窗口时暂停，返回后自动补齐。关闭则在停止后一次性粘贴。",
   "tooltip.update": "OSTT Dictation 有可用更新。右键点击以更新。",
   "update.header": "更新",
   "update.description": "OSTT Dictation 有新版本可用。更新时会先显示新内容，然后重启 shell 以加载新版本。",
