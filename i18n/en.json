@@ -29,7 +29,7 @@
   "media.label": "Pause media while recording",
   "media.description": "Music and videos that are playing pause while you speak, and play on when you stop.",
   "liveTyping.label": "Type while speaking",
-  "liveTyping.description": "Stream words into the focused window as you speak when a streaming model is selected. Turn off to paste once you stop.",
+  "liveTyping.description": "With a streaming model, type words as you speak. They go to the window you started in, pause while another window is focused, and catch up when you return. Off: paste once you stop.",
   "tooltip.update": "An update for OSTT Dictation is available. Right-click to update.",
   "update.header": "UPDATE",
   "update.description": "A new version of OSTT Dictation is available. Updating shows what is new, then restarts the shell to load it.",

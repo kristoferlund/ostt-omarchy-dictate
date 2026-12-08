@@ -9,6 +9,7 @@ transcripts out of `/proc/<pid>/cmdline`.
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -63,6 +64,28 @@ def type_delta_wtype(delta):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return res.returncode == 0
+
+
+# A word with the whitespace before it, or trailing whitespace on its own.
+_WORD = re.compile(r"\s*\S+|\s+")
+
+
+def type_words(text, target, query_window, type_fn):
+    """Types `text` one word at a time, checking before each word that the
+    window dictation started in still has focus. A virtual keyboard types into
+    whatever has focus, so this keeps a window switch from receiving more than
+    the word already in flight.
+
+    Returns (typed, status): `typed` is the prefix of `text` that was typed,
+    and `status` is "done", "focus_lost" or "failed"."""
+    typed = ""
+    for match in _WORD.finditer(text):
+        if not focus_matches(target, query_window=query_window):
+            return typed, "focus_lost"
+        if not type_fn(match.group()):
+            return typed, "failed"
+        typed += match.group()
+    return typed, "done"
 
 
 def _casefold_prefix_end(text, prefix):
@@ -147,12 +170,12 @@ def process_stream(
                 if committed and committed.startswith(typed) and len(committed) > len(typed):
                     # Pause typing while another window has focus, and catch up
                     # automatically if focus returns to the original window.
-                    if focus_matches(target, query_window=query_window):
-                        delta = committed[len(typed):]
-                        if not type_fn(delta):
-                            wtype_failed = True
-                        else:
-                            typed = committed
+                    done, status = type_words(
+                        committed[len(typed):], target, query_window, type_fn
+                    )
+                    typed += done
+                    if status == "failed":
+                        wtype_failed = True
         elif kind == "final":
             has_final = True
             final_text = str(event.get("text") or "")
@@ -242,8 +265,19 @@ def process_stream(
             "deliver_text": suffix,
         }
 
-    if type_fn(suffix):
-        typed = typed + suffix
+    done, status = type_words(suffix, target, query_window, type_fn)
+    typed += done
+    if status == "focus_lost":
+        return {
+            "final_text": final_text,
+            "has_final": has_final,
+            "typed": typed,
+            "focus_changed": True,
+            "wtype_failed": wtype_failed,
+            "outcome": "clipboard_focus_changed",
+            "deliver_text": final_text,
+        }
+    if status == "done":
         return {
             "final_text": final_text,
             "has_final": has_final,
@@ -254,7 +288,7 @@ def process_stream(
             "deliver_text": "",
         }
 
-    # Final wtype failed: fall back to pasting the untyped suffix via ostt paste.
+    # Final wtype failed: fall back to pasting the untyped rest via ostt paste.
     return {
         "final_text": final_text,
         "has_final": has_final,
@@ -262,7 +296,7 @@ def process_stream(
         "focus_changed": False,
         "wtype_failed": True,
         "outcome": "deliver",
-        "deliver_text": suffix,
+        "deliver_text": suffix[len(done):],
     }
 
 
