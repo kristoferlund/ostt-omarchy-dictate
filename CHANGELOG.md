@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Batch and streaming dictations now save audio in OSTT's shared recording archive, so `ostt retry` and `ostt replay` use recent dictations instead of old CLI recordings. The archive follows OSTT's XDG location, private permissions, UTC filenames and ten-recording retention. Audio survives transcription failures; cancelling while recording still discards it.
+
 ## [0.3.2] - 2026-12-08
 
 ### Changed

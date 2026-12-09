@@ -5,6 +5,7 @@ Run with: python3 -m unittest discover -s tests -v
 
 import json
 import os
+from pathlib import Path
 import shutil
 import stat
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import wave
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OSTT_DICTATE = os.path.join(ROOT, "bin", "ostt-dictate")
@@ -43,6 +45,7 @@ class OsttDictateIntegration(unittest.TestCase):
             "PATH": f"{self.stub_bin}:{os.environ['PATH']}",
             "XDG_RUNTIME_DIR": self.runtime,
             "XDG_CONFIG_HOME": self.config_home,
+            "XDG_DATA_HOME": os.path.join(self.home, ".local", "share"),
             "HOME": self.home,
             "XDG_CACHE_HOME": os.path.join(self.home, ".cache"),
             "STUB_STATE": self.state,
@@ -135,16 +138,21 @@ exec {real_jq} "$@"
 """)
 
         write_executable(os.path.join(self.stub_bin, "ffmpeg"), f"""#!{sys.executable}
-import os, signal, sys, time
+import os, signal, sys, time, wave
 
 out = ""
+wav_outputs = []
 args = sys.argv[1:]
 for i, arg in enumerate(args):
     if arg == "pcm_s16le" and i + 1 < len(args):
-        out = args[i + 1]
-        break
+        dest = args[i + 1]
+        if not out:
+            out = dest
+        if dest != "pipe:1":
+            wav_outputs.append(dest)
 
 state = os.environ["STUB_STATE"]
+streamed = 0
 
 if os.path.exists(os.path.join(state, "ffmpeg_fail")):
     delay_path = os.path.join(state, "ffmpeg_fail_delay")
@@ -167,9 +175,10 @@ def handle_stop(signum, frame):
             sys.stdout.buffer.flush()
         except BrokenPipeError:
             pass
-    elif out:
-        with open(out, "wb") as f:
-            f.write(b"\\0" * n)
+    for dest in wav_outputs:
+        with wave.open(dest, "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            f.writeframes(b"\\0" * (streamed + n))
     sys.exit(0)
 
 signal.signal(signal.SIGINT, handle_stop)
@@ -179,6 +188,7 @@ if out == "pipe:1":
         try:
             sys.stdout.buffer.write(b"\\0" * 3200)
             sys.stdout.buffer.flush()
+            streamed += 3200
         except BrokenPipeError:
             sys.stderr.write("[out#0/s16le @ 0x1] Error closing file: Broken pipe\\n")
             sys.exit(224)
@@ -293,6 +303,13 @@ case "$1" in
         cat "$STUB_STATE/stream_partials"
       fi
       cat >"$STUB_STATE/stream_pcm"
+      if [[ -f $STUB_STATE/stream_finalize_sleep ]]; then
+        : >"$STUB_STATE/stream_finalizing"
+        sleep "$(cat "$STUB_STATE/stream_finalize_sleep")" &
+        child=$!
+        trap 'kill "$child" 2>/dev/null; exit 143' TERM INT
+        wait "$child"
+      fi
       if [[ -f $STUB_STATE/switch_window_on_transcribe ]]; then
         cat "$STUB_STATE/switch_window_on_transcribe" >"$STUB_STATE/active_window.json"
       fi
@@ -401,6 +418,38 @@ exit 1
         self.wait_for_status("idle")
         self.assertEqual(self.read_state("paste.log"), "Hello world")
         self.assertIsNone(self.read_state("wl_copy.log"))
+        saved = self.saved_recordings()
+        self.assertEqual(len(saved), 1)
+        self.assertRegex(saved[0].name, r"^ostt-recording-\d{8}-\d{6}-\d{3}\.wav$")
+        self.assertIn(f"transcribe {saved[0]}", self.read_state("ostt_calls.log"))
+        self.assertFalse(Path(self.runtime, "ostt-dictate", "recording.wav").exists())
+
+    def saved_recordings(self):
+        return sorted(Path(self.env["XDG_DATA_HOME"], "ostt", "recordings").glob("ostt-recording-*"))
+
+    def test_failed_transcription_keeps_audio_for_cli_retry_after_next_dictation(self):
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", "Provider unavailable")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("error")
+        saved = self.saved_recordings()
+        self.assertEqual(len(saved), 1)
+        self.assertIn(str(saved[0]), self.read_state("notify.log"))
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        self.assertEqual(self.saved_recordings(), saved)
+
+    def test_archive_failure_preserves_runtime_audio_and_reports_error(self):
+        data = Path(self.env["XDG_DATA_HOME"], "ostt")
+        data.parent.mkdir(parents=True)
+        data.write_text("not a directory")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("error")
+        self.assertTrue(Path(self.runtime, "ostt-dictate", "recording.wav").exists())
+        self.assertIn("Could not save dictation", self.read_state("notify.log"))
+        self.assertIsNone(self.read_state("transcribe_started"))
 
     def test_tap_guard_cancels_short_recording_quietly(self):
         self.set_state("wav_bytes", "100")
@@ -411,6 +460,7 @@ exit 1
         self.assertNotIn("transcribe", calls)
         self.assertIsNone(self.read_state("paste.log"))
         self.assertIsNone(self.read_state("notify.log"))
+        self.assertEqual(self.saved_recordings(), [])
 
     def test_cancel_during_recording_and_transcribing(self):
         # Cancel while recording.
@@ -418,6 +468,7 @@ exit 1
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
         self.assertEqual(self.run_dictate("status").stdout.strip(), "idle")
         self.assertFalse(os.path.exists(os.path.join(self.runtime, "ostt-dictate", "recording.wav")))
+        self.assertEqual(self.saved_recordings(), [])
 
         # Cancel while transcribing.
         self.set_state("transcribe_sleep", "10")
@@ -430,6 +481,7 @@ exit 1
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
         self.assertEqual(self.run_dictate("status").stdout.strip(), "idle")
         self.assertIsNone(self.read_state("paste.log"))
+        self.assertEqual(len(self.saved_recordings()), 1)
 
     def test_focus_change_copies_to_clipboard_instead_of_pasting(self):
         self.set_state("switch_window_on_transcribe", json.dumps({
@@ -690,6 +742,12 @@ exit 1
 
         self.assertIsNone(self.read_state("wtype.log"))
         self.assertEqual(self.read_state("paste.log"), "Hello world")
+        saved = self.saved_recordings()
+        self.assertEqual(len(saved), 1)
+        with wave.open(str(saved[0]), "rb") as audio:
+            self.assertEqual(audio.getparams()[:3], (1, 2, 16000))
+            self.assertEqual(audio.readframes(audio.getnframes()),
+                             Path(self.state, "stream_pcm").read_bytes())
 
     def test_streaming_with_app_action_skips_live_typing_and_processes_final(self):
         self._enable_streaming_model()
@@ -745,6 +803,20 @@ exit 1
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
         self.wait_for_status("idle")
         self.assertIsNone(self.read_state("paste.log"))
+        self.assertEqual(self.saved_recordings(), [])
+
+    def test_streaming_cancel_after_stop_keeps_audio_for_retry(self):
+        self._enable_streaming_model()
+        self.set_state("stream_finalize_sleep", "10")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        deadline = time.monotonic() + 3
+        while not Path(self.state, "stream_finalizing").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(Path(self.state, "stream_finalizing").exists())
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        self.assertEqual(len(self.saved_recordings()), 1)
+        self.assertIsNone(self.read_state("paste.log"))
 
     def test_streaming_json_error_reports_clean_message(self):
         self._enable_streaming_model()
@@ -762,6 +834,7 @@ exit 1
         self.wait_for_status("error")
         status = json.loads(self.run_dictate("status", "--json").stdout)
         self.assertIn("Model does not support streaming.", status["error"])
+        self.assertEqual(len(self.saved_recordings()), 1)
 
     def test_streaming_short_tap_empty_stdin_is_ignored_quietly(self):
         self._enable_streaming_model()

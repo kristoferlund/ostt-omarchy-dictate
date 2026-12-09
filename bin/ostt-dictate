@@ -479,8 +479,9 @@ stop() {
 }
 
 cancel() {
-  local was_recording=false
+  local was_recording=false was_streaming=false
   recording && was_recording=true
+  [[ -f $stream_mode ]] && was_streaming=true
   if [[ -f $stream_mode ]] || transcribing; then
     if transcribing; then
       local wpid
@@ -497,6 +498,10 @@ cancel() {
     recording && stop_recorder
     if [[ $was_recording == true ]]; then
       timeout -k 1 2 "$0" __resume-media 8>&-
+    elif [[ $was_streaming == true && -f $audio ]] && (( $(wc -c <"$audio") >= 6400 )); then
+      # As with OSTT record, cancelling transcription after stop retains audio.
+      local saved_audio=""
+      archive_recording || return 1
     fi
     rm -f "$worker_pid" "$recorder_pid" "$audio"
   elif [[ $was_recording == true ]]; then
@@ -567,10 +572,10 @@ deliver_text() {
 # versions cannot check window focus after transcription before pasting, copy
 # to the clipboard instead of auto-pasting into an unverified window.
 transcribe_legacy() {
-  local action="$1" error status args=(-c)
+  local action="$1" saved_audio="$2" error status args=(-c)
   [[ $action ]] && args+=("--process=$action")
   [[ $action && -f $context ]] && args+=("--attach=$context")
-  error=$(ostt transcribe "$audio" "${args[@]}" 2>&1 >/dev/null)
+  error=$(ostt transcribe "$saved_audio" "${args[@]}" 2>&1 >/dev/null)
   status=$?
   case $status in
     0)
@@ -590,10 +595,23 @@ transcribe_legacy() {
     *)
       error=$(ostt_error "$error" "Transcription failed.")
       printf '%s\n' "$error" >"$error_file"
-      notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe $audio ${args[*]}"
+      notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe $saved_audio ${args[*]}"
       return 1
       ;;
   esac
+}
+
+# Keep the runtime WAV on failure; never report success after losing retry audio.
+archive_recording() {
+  local error
+  if saved_audio=$(python3 "$lib/recording_history.py" "$audio" 2>"$dir/archive.err"); then
+    rm -f "$dir/archive.err"
+    return 0
+  fi
+  error=$(cat "$dir/archive.err")
+  printf '%s\n' "$error" >"$error_file"
+  notify "Could not save dictation" "$(first_line "$error")"$'\n'"Audio kept at: $audio"
+  return 1
 }
 
 # The background half of stop: transcribe, optionally process, then paste if
@@ -605,21 +623,22 @@ transcribe() {
   trap 'exit 143' TERM
   trap 'exit 130' INT
 
-  local error="" action="" target="" raw_text="" text=""
+  local error="" action="" target="" raw_text="" text="" saved_audio=""
   read -r action 2>/dev/null <"$action_file" || true
   read -r target 2>/dev/null <"$target_file" || true
+  archive_recording || return 1
 
   # OSTT 0.0.34/0.0.35 have no `ostt paste`, so we cannot verify window focus
   # after transcription before pasting; copy to the clipboard in one call.
   if ! ostt paste --help >/dev/null 2>&1; then
-    transcribe_legacy "$action"
+    transcribe_legacy "$action" "$saved_audio"
     return
   fi
 
-  if ! ostt transcribe "$audio" >"$raw_file" 2>"$err_file"; then
+  if ! ostt transcribe "$saved_audio" >"$raw_file" 2>"$err_file"; then
     error=$(ostt_error "$(cat "$err_file" 2>/dev/null)" "Transcription failed.")
     printf '%s\n' "$error" >"$error_file"
-    local retry_args=("$audio")
+    local retry_args=("$saved_audio")
     [[ $action ]] && retry_args+=("--process=$action")
     [[ $action && -f $context ]] && retry_args+=("--attach=$context")
     notify "Dictation failed" "$(first_line "$error")"$'\n'"Retry with: ostt transcribe ${retry_args[*]}"
@@ -671,7 +690,7 @@ stream_transcribe() {
   trap 'exit 143' TERM
   trap 'exit 130' INT
 
-  local action="" target="" live_setting="false"
+  local action="" target="" live_setting="false" saved_audio=""
   read -r action 2>/dev/null <"$action_file" || true
   read -r target 2>/dev/null <"$target_file" || true
   read -r live_setting 2>/dev/null <"$live_typing_file" || true
@@ -684,8 +703,9 @@ stream_transcribe() {
   (
     echo "$BASHPID" >"$recorder_pid"
     exec ffmpeg -nostdin -hide_banner -loglevel error -f pulse -i default -filter_complex \
-      "[0:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,asplit[rec][meter];[meter]asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file=${levels}[out]" \
-      -map "[rec]" -f s16le -c:a pcm_s16le pipe:1 -map "[out]" -f null - \
+      "[0:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,asplit=3[rec][archive][meter];[meter]asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file=${levels}[out]" \
+      -map "[rec]" -f s16le -c:a pcm_s16le pipe:1 \
+      -map "[archive]" -c:a pcm_s16le "$audio" -map "[out]" -f null - \
       </dev/null 2>"$dir/recorder.log"
   ) | (
     exec ostt transcribe - --stream --format jsonl 2>"$err_file"
@@ -696,6 +716,13 @@ stream_transcribe() {
 
   # Ensure media resumes if ffmpeg died early before stop() ran.
   timeout -k 1 2 "$0" __resume-media 8>&-
+
+  # Capture a WAV alongside the live PCM stream. Save even when transcription
+  # failed, but not a mic-open failure or an empty accidental tap.
+  if [[ -f $audio ]] && (( $(wc -c <"$audio") >= 6400 )); then
+    archive_recording || return 1
+    rm -f "$audio"
+  fi
 
   if (( ostt_rc != 0 )); then
     local raw_err="" err_msg="" nothing_typed=false
