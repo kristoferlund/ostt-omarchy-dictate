@@ -167,6 +167,18 @@ top of it, such as a notification, is included. It is kept in
 finishes, and after a failure until the next dictation, so the retry command in
 the notification works.
 
+## Retry and replay
+
+Dictations, including streaming dictations, are saved as lossless WAV audio in
+OSTT's recording archive: `${XDG_DATA_HOME:-~/.local/share}/ostt/recordings`.
+The plugin and CLI share the ten most recent recordings, with owner-only
+permissions. Use `ostt retry` or `ostt replay` for the latest recording, or
+append an index such as `ostt retry 2` for an earlier one.
+
+Audio is kept even if transcription fails. Cancelling while recording discards
+that recording; cancelling transcription after stopping keeps it for retry.
+Transcription text continues to appear in `ostt history`.
+
 ## Bar Widget
 
 | State | Icon |
