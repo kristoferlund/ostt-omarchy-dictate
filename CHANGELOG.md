@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-09
+
 ### Fixed
 
 - Batch and streaming dictations now save audio in OSTT's shared recording archive, so `ostt retry` and `ostt replay` use recent dictations instead of old CLI recordings. The archive follows OSTT's XDG location, private permissions, UTC filenames and ten-recording retention. Audio survives transcription failures; cancelling while recording still discards it.
@@ -120,6 +122,7 @@ Initial release.
 - Actions on an agent that takes the prompt as a command-line argument, such as GitHub Copilot, are never run, since other users on the computer could read your words there. Apps set to one are dictated without it, with a notification.
 - `ostt-dictate`, the recorder behind the keys, popup and widget, with `status --json --follow` for other tools.
 
+[0.3.3]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.3
 [0.3.2]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.2
 [0.3.1]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.1
 [0.3.0]: https://github.com/kristoferlund/ostt-omarchy-dictate/releases/tag/v0.3.0
