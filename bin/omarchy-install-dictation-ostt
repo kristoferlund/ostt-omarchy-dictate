@@ -18,6 +18,9 @@ source "$repo/lib/ui.sh"
 source "$repo/lib/ostt-error.sh"
 # shellcheck source=lib/ostt-version.sh
 source "$repo/lib/ostt-version.sh"
+# shellcheck source=lib/paths.sh
+source "$repo/lib/paths.sh"
+move_plugin_config
 
 # Runs a package install behind a spinner, with its output in a log, and shows
 # the end of that log if it fails. sudo asks for the password first, where the
@@ -46,22 +49,9 @@ install_quietly() {
   return "$status"
 }
 
-
-tmp_cleanup=()
-cleanup_tmp() {
-  if (( ${#tmp_cleanup[@]} > 0 )); then
-    rm -rf "${tmp_cleanup[@]}"
-  fi
-}
-trap cleanup_tmp EXIT
-trap 'cleanup_tmp; exit 130' INT
-trap 'cleanup_tmp; exit 143' TERM
-
-config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-ostt_config="$config_home/ostt/ostt.toml"
-plugin_config="$config_home/ostt/dictate.toml"
-# How messages name the config, e.g. ~/.config/ostt/ostt.toml.
-shown_config=${ostt_config/#$HOME/\~}
+# How messages name OSTT's config, e.g. ~/.config/ostt/ostt.toml.
+shown_config="${XDG_CONFIG_HOME:-$HOME/.config}/ostt/ostt.toml"
+shown_config=${shown_config/#$HOME/\~}
 
 # Prints the selected provider/model, or fails if none is set (older OSTT
 # prints "No model selected." with exit 0).
@@ -78,14 +68,10 @@ ostt_current() {
   ostt_at_least "$ostt_min_version"
 }
 
-has_action() {
-  ostt process list --format json 2>/dev/null | jq -e --arg id "$1" 'any(.[]; .id == $id)' >/dev/null
-}
-
 # Writes dictate.toml, where the user lists the apps that use context.
 write_plugin_config() {
   [[ -e $plugin_config ]] && return 0
-  (umask 077 && cat >"$plugin_config") <<'EOF'
+  (umask 077 && mkdir -p "$plugin_config_dir" && cat >"$plugin_config") <<'EOF'
 # Apps whose dictation goes through a processing action (see ostt.toml). With
 # screenshot = true, a screenshot of the window is sent along with your words.
 # Right-click the bar widget to choose these, or edit them here. Keys are
@@ -113,11 +99,11 @@ fill_action() {
 }
 
 # Offers context-aware dictation until it is set up: adds the ghostwriter and
-# clean processing actions that ostt.toml lacks, and writes dictate.toml.
+# clean processing actions that OSTT lacks, and writes dictate.toml.
 # Never stops the rest of the setup: it is called in a condition, and each step
 # checks for failure.
 setup_context() {
-  local agents actions missing=() existing=() unsafe=() tool name path models model candidate target new_target id added
+  local agents actions missing=() existing=() unsafe=() tool name path models model id added
   if ! ostt_current; then
     step "Context-aware dictation needs a newer OSTT, so it was skipped. Update OSTT and run this setup again to add it."
     return 0
@@ -150,10 +136,6 @@ setup_context() {
     write_plugin_config
     context_ready=1
     ok "Context-aware dictation is set up. To choose the apps that use it, right-click OSTT's microphone in the bar."
-    return 0
-  fi
-  if [[ ! -f $ostt_config ]]; then
-    step "Context-aware dictation was skipped: $shown_config does not exist yet. Run this setup again once OSTT has created it."
     return 0
   fi
 
@@ -194,45 +176,12 @@ setup_context() {
   fi
   ok "Model: **$model**"
 
-  # Append to a copy and let OSTT load it before replacing the real file, so
-  # a config this cannot extend is left untouched. Every step is checked:
-  # this function runs in a condition, where set -e does not apply.
-  if ! candidate=$(mktemp -d); then
-    step "Could not create a temporary folder, so context-aware dictation was not set up."
-    return 0
-  fi
-  tmp_cleanup+=("$candidate")
-  if ! { mkdir "$candidate/ostt" && (umask 077 && cp "$ostt_config" "$candidate/ostt/ostt.toml") &&
-    (for id in "${missing[@]}"; do fill_action "$id" "$tool" "$model" "$path" || exit 1; done) \
-      >>"$candidate/ostt/ostt.toml"; }; then
-    rm -rf "$candidate"
-    step "Could not read $shown_config, so it was left unchanged."
-    return 0
-  fi
   for id in "${missing[@]}"; do
-    if ! XDG_CONFIG_HOME=$candidate has_action "$id"; then
-      rm -rf "$candidate"
-      step "Could not add the processing actions to $shown_config, so it was left unchanged. If it still uses [[process.actions]], move those actions to [process.actions.<id>] tables and run this setup again."
+    if ! added=$(fill_action "$id" "$tool" "$model" "$path" | ostt process add "$id" 2>&1); then
+      step "Could not add the '$id' action to $shown_config: $(ostt_error "$added")"
       return 0
     fi
   done
-  # Replace the file the config resolves to in one rename, so it is never half
-  # written and a symlinked config (dotfiles) stays a symlink.
-  target=$(realpath "$ostt_config")
-  # It can hold API keys, so only its owner can read it.
-  if ! new_target=$(umask 077 && mktemp "${target}.XXXXXX"); then
-    rm -rf "$candidate"
-    step "Could not write ${target/#$HOME/\~}, so it was left unchanged."
-    return 0
-  fi
-  tmp_cleanup+=("$new_target")
-  if ! { cat "$candidate/ostt/ostt.toml" >"$new_target" && mv "$new_target" "$target"; }; then
-    rm -f "$new_target"
-    rm -rf "$candidate"
-    step "Could not write ${target/#$HOME/\~}, so it was left unchanged."
-    return 0
-  fi
-  rm -rf "$candidate"
 
   write_plugin_config
   added=$(ostt process list --format json | jq -r --args \

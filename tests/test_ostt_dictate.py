@@ -37,8 +37,9 @@ class OsttDictateIntegration(unittest.TestCase):
         for d in (self.stub_bin, self.state, self.runtime, self.config_home, self.home):
             os.makedirs(d, mode=0o700, exist_ok=True)
 
-        self.dictate_toml = os.path.join(self.config_home, "ostt", "dictate.toml")
+        self.dictate_toml = os.path.join(self.config_home, "ostt-dictate", "dictate.toml")
         os.makedirs(os.path.dirname(self.dictate_toml), mode=0o700, exist_ok=True)
+        os.makedirs(os.path.join(self.config_home, "ostt"), mode=0o700, exist_ok=True)
 
         self.env = {
             **os.environ,
@@ -48,6 +49,7 @@ class OsttDictateIntegration(unittest.TestCase):
             "XDG_DATA_HOME": os.path.join(self.home, ".local", "share"),
             "HOME": self.home,
             "XDG_CACHE_HOME": os.path.join(self.home, ".cache"),
+            "XDG_STATE_HOME": os.path.join(self.home, ".local", "state"),
             "STUB_STATE": self.state,
         }
 
@@ -460,20 +462,63 @@ exit 1
             self.assertEqual(self.read_state("paste.log"), "Hello world")
             self.assertNotIn("--save-recording", self.read_state("ostt_calls.log"))
 
-    def test_failed_transcription_keeps_audio_until_the_next_dictation(self):
+    @property
+    def failed_recordings(self):
+        return sorted(Path(self.home, ".local", "state", "ostt-dictate", "failed").glob("*"))
+
+    def test_failed_transcription_keeps_its_audio_for_a_week(self):
         self.set_state("transcribe_exit", "1")
         self.set_state("transcribe_err", "Provider unavailable")
-        self.assertEqual(self.run_dictate("start").returncode, 0)
-        self.assertEqual(self.run_dictate("stop").returncode, 0)
-        self.wait_for_status("error")
-        saved = self.saved_recordings()
-        self.assertEqual(len(saved), 1)
-        self.assertTrue(self.audio.exists())
-        self.assertIn(f"Retry with: ostt transcribe {self.audio}", self.read_state("notify.log"))
+        self.assertEqual(self.run_dictate("map", "Slack", "ghostwriter", "--screenshot").returncode, 0)
+        for streaming in (False, True):
+            if streaming:
+                self._enable_streaming_model()
+            self.remove_state("notify.log")
+            self.assertEqual(self.run_dictate("start").returncode, 0)
+            self.assertEqual(self.run_dictate("stop").returncode, 0)
+            self.wait_for_status("error")
+            self.assertEqual(len(self.failed_recordings), 1 + streaming)
+        newest = self.failed_recordings[-1]
+        old = self.failed_recordings[0]
+        self.assertEqual(stat.S_IMODE(newest.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(newest.parent.stat().st_mode), 0o700)
+        command = self.read_state("notify.log").split("Retry with: ostt transcribe ")[1].split()
+        self.assertIn(command[0], [str(path) for path in self.failed_recordings])
+        self.assertEqual(command[1], "--process=ghostwriter")
+        # Screenshots stay out of the disk, and only until the next dictation:
+        # the command must not send that one's window instead.
+        screenshot = Path(command[2].removeprefix("--attach="))
+        self.assertEqual(screenshot.parent, Path(self.runtime, "ostt-dictate"))
+        self.assertTrue(screenshot.exists())
+
+        os.utime(old, (time.time() - 8 * 86400,) * 2)
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
-        self.assertFalse(self.audio.exists())
-        self.assertEqual(self.saved_recordings(), saved)
+        self.assertEqual(self.failed_recordings, [newest])
+        self.assertFalse(screenshot.exists())
+
+    def test_settings_move_out_of_ostts_folder_once(self):
+        old = Path(self.config_home, "ostt", "dictate.toml")
+        new = Path(self.dictate_toml)
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                text = "pause_media = false\n"
+                if linked:
+                    target = Path(self.root, "dotfiles.toml")
+                    target.write_text(text, encoding="utf-8")
+                    old.symlink_to("../../dotfiles.toml")
+                else:
+                    old.write_text(text, encoding="utf-8")
+                self.assertEqual(self.run_dictate("pause-media").stdout.strip(), "false")
+                self.assertFalse(old.is_symlink() or old.exists())
+                self.assertEqual(new.is_symlink(), linked)
+                self.assertEqual(new.read_text(encoding="utf-8"), text)
+                # Settings that are already there win.
+                old.write_text("pause_media = true\n", encoding="utf-8")
+                self.assertEqual(self.run_dictate("pause-media").stdout.strip(), "false")
+                self.assertTrue(old.exists())
+                old.unlink()
+                new.unlink()
 
     def test_tap_guard_cancels_short_recording_quietly(self):
         self.set_state("wav_bytes", "100")
@@ -582,7 +627,8 @@ exit 1
         self.assertNotIn("Not logged in", notify)
         self.assertIn("ostt process 1 ghostwriter --attach", notify)
         # Screenshot kept for retry.
-        self.assertTrue(os.path.exists(os.path.join(self.runtime, "ostt-dictate", "context.jpg")))
+        kept = notify.split("ghostwriter --attach ")[1].split()[0]
+        self.assertTrue(os.path.exists(kept))
 
     def test_processing_failure_with_window_change_emits_single_clipboard_notice(self):
         with open(self.dictate_toml, "w", encoding="utf-8") as f:
@@ -844,8 +890,8 @@ exit 1
         self.set_state("transcribe_exit", "1")
         self.set_state("transcribe_err", json.dumps({
             "error": {
-                "kind": "streaming_not_supported",
-                "message": "Model does not support streaming.",
+                "kind": "transcription_failed",
+                "message": "The model failed.",
                 "causes": [],
             }
         }) + "\n")
@@ -854,8 +900,37 @@ exit 1
         self.assertEqual(self.run_dictate("stop").returncode, 0)
         self.wait_for_status("error")
         status = json.loads(self.run_dictate("status", "--json").stdout)
-        self.assertIn("Model does not support streaming.", status["error"])
+        self.assertIn("The model failed.", status["error"])
         self.assertEqual(len(self.saved_recordings()), 1)
+
+    def test_model_that_turns_out_not_to_stream_is_transcribed_at_stop(self):
+        self._enable_streaming_model()
+        self.set_state("stream_fail_fast", "1")
+        self.set_state("transcribe_exit", "1")
+        self.set_state("transcribe_err", json.dumps({
+            "error": {"kind": "streaming_not_supported", "message": "No streaming.", "causes": []}
+        }) + "\n")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        time.sleep(0.3)
+        self.assertEqual(self.run_dictate("status").stdout.strip(), "recording")
+        self.set_state("transcribe_exit", "0")
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.wait_for_status("idle")
+        self.assertEqual(self.read_state("paste.log"), "Hello world")
+        self.assertIsNone(self.read_state("notify.log"))
+        # Spoken before and after the refusal: more than the stub's last chunk.
+        with wave.open(str(self.saved_recordings()[0])) as f:
+            self.assertGreater(f.getnframes(), 8000)
+        self.assertEqual(len(self.saved_recordings()), 1)
+
+        # Cancelling such a recording leaves nothing behind.
+        self.remove_state("paste.log")
+        self.set_state("transcribe_exit", "1")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        self.assertEqual(self.run_dictate("status").stdout.strip(), "idle")
+        self.assertEqual(len(self.saved_recordings()), 1)
+        self.assertIsNone(self.read_state("paste.log"))
 
     def test_streaming_tap_is_ignored_like_in_batch_mode(self):
         self._enable_streaming_model()

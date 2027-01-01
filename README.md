@@ -75,13 +75,13 @@ in.
 Music and videos that are playing pause while you record, and play on when
 you stop or cancel; players you had paused stay paused. Turn this off with the
 switch at the bottom of the widget's app list, or with `pause_media = false` at
-the top of `~/.config/ostt/dictate.toml`. It works with players that support
+the top of `~/.config/ostt-dictate/dictate.toml`. It works with players that support
 MPRIS, which most do.
 
 When a streaming local model is selected in `ostt model`, OSTT streams audio
 live as you speak. By default your words are pasted once you stop. Turn on
 **Type while speaking** in the widget's right-click menu, or set
-`live_typing = true` in `~/.config/ostt/dictate.toml`, to have words typed
+`live_typing = true` in `~/.config/ostt-dictate/dictate.toml`, to have words typed
 into the window you started in as you speak, via `wtype -`. Typing goes one
 word at a time, and the plugin checks before each word that this window still
 has focus. If you switch to another window while speaking, typing pauses, and
@@ -95,8 +95,14 @@ being typed, that word can land in the other window.
 Apps with a processing action always stream silently in the background so your
 words are processed before pasting.
 
-A failed transcription keeps the recording, and the notification tells you how
-to retry it. If only the processing action fails, OSTT pastes your words as
+If the model turns out not to stream, your words are transcribed when you stop.
+If streaming fails while you speak, the recording stops and a notification says
+so.
+
+A failed transcription keeps the recording in
+`~/.local/state/ostt-dictate/failed` for a week, readable only by you, and the
+notification tells you how to retry it. A screenshot that goes with it is kept
+only until the next dictation, and never on disk. If only the processing action fails, OSTT pastes your words as
 heard and the notification says why.
 
 ## Context-Aware Dictation
@@ -130,7 +136,7 @@ or move to it with the arrow keys and press Enter, to expand it and choose one
 of your processing actions, and whether to send a screenshot. The choice
 applies to every window of that app.
 
-It is saved in `~/.config/ostt/dictate.toml` by Hyprland window class, which
+It is saved in `~/.config/ostt-dictate/dictate.toml` by Hyprland window class, which
 you can also edit by hand (`screenshot` defaults to `false`):
 
 ```toml
@@ -237,8 +243,9 @@ omarchy plugin remove io.github.kristoferlund.ostt-dictate
 
 `uninstall` switches dictation away from OSTT and removes the scripts. OSTT
 itself stays installed (remove it with `omarchy pkg remove ostt-bin`, or the
-package you have), and so do `~/.config/ostt/dictate.toml` and the
-`ghostwriter` and `clean` actions in `ostt.toml`.
+package you have), and so do `~/.config/ostt-dictate/dictate.toml`, recordings of
+failed dictations in `~/.local/state/ostt-dictate`, and the `ghostwriter` and
+`clean` actions in `ostt.toml`.
 
 ## Command Line
 
@@ -273,7 +280,7 @@ shows or sets whether streaming models type committed words live as you speak.
 | `bin/omarchy-*-dictation-ostt` | The Omarchy dictation backend: run `ostt-dictate` from Omarchy's keys, set it up, and remove it |
 | `Popup.qml`, `Pill.qml` | The recording popup |
 | `Widget.qml` | The bar widget and the per-app card |
-| `lib/` | `dictate.toml` handling (`dictate_config.py`), streaming JSONL consumer & live typing (`stream_worker.py`), and OSTT error messages (`ostt-error.sh`) |
+| `lib/` | `dictate.toml` handling (`dictate_config.py`), streaming JSONL consumer & live typing (`stream_worker.py`), where the plugin keeps its files (`paths.sh`), and OSTT error messages (`ostt-error.sh`) |
 | `i18n/` | The widget's and card's text in English, Simplified Chinese, Mexican Spanish, Brazilian Portuguese, German and Russian; other languages fall back to English |
 | `actions/` | The processing actions the setup adds to OSTT |
 | `install`, `uninstall` | Link the scripts into `~/.local/bin` and list OSTT in Omarchy's dictation menu, or undo that |

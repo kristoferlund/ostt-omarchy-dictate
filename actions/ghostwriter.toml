@@ -1,6 +1,3 @@
-
-# Added by the OSTT dictation setup.
-[process.actions.ghostwriter]
 name = "Ghostwriter"
 description = "Tidies up your words and carries out spoken instructions"
 type = "ai"

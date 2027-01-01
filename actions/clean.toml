@@ -1,6 +1,3 @@
-
-# Added by the OSTT dictation setup.
-[process.actions.clean]
 name = "Text cleanup"
 description = "Fixes misheard words, punctuation and filler"
 type = "ai"

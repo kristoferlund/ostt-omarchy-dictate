@@ -6,7 +6,8 @@
 # `ostt model current`, which dictation and the setup rely on, 0.0.37
 # `ostt process -`, so processing gets exactly the dictated text, 0.0.38
 # streaming transcription (`ostt transcribe - --stream`), and 0.0.41
-# `ostt transcribe --save-recording`, which keeps the audio for `ostt retry`.
+# `ostt transcribe --save-recording`, which keeps the audio for `ostt retry`,
+# and `ostt process add`, with which the setup adds its actions.
 # shellcheck disable=SC2034 # Used by the scripts that source this file.
 ostt_min_version=0.0.41
 
