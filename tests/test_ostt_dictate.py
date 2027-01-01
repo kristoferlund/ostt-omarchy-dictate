@@ -153,6 +153,13 @@ for i, arg in enumerate(args):
 
 state = os.environ["STUB_STATE"]
 streamed = 0
+levels = next((a.split(":file=")[1].split("[")[0] for a in args if ":file=" in a), None)
+
+def write_levels(count):
+    if os.path.exists(os.path.join(state, "no_levels")):
+        return
+    with open(levels, "a", encoding="utf-8") as f:
+        f.write("lavfi.astats.Overall.RMS_level=-20\\n" * count)
 
 if os.path.exists(os.path.join(state, "ffmpeg_fail")):
     delay_path = os.path.join(state, "ffmpeg_fail_delay")
@@ -189,6 +196,7 @@ if out == "pipe:1":
             sys.stdout.buffer.write(b"\\0" * 3200)
             sys.stdout.buffer.flush()
             streamed += 3200
+            write_levels(2)
         except BrokenPipeError:
             sys.stderr.write("[out#0/s16le @ 0x1] Error closing file: Broken pipe\\n")
             sys.exit(224)
@@ -239,6 +247,10 @@ exit 0
 
         write_executable(os.path.join(self.stub_bin, "ostt"), """#!/bin/bash
 printf '%s\\n' "$*" >>"$STUB_STATE/ostt_calls.log"
+save_recording() {
+  mkdir -p "$STUB_STATE/saved"
+  cp "$1" "$(mktemp "$STUB_STATE/saved/XXXXXX")"
+}
 case "$1" in
   --version)
     echo "ostt $(cat "$STUB_STATE/ostt_version" 2>/dev/null || echo 0.0.36)"
@@ -291,6 +303,7 @@ case "$1" in
       if [[ $(cat "$STUB_STATE/stream_supported" 2>/dev/null) == 1 ]]; then
         echo "  --stream  Stream audio from stdin"
       fi
+      [[ -f $STUB_STATE/save_unsupported ]] || echo "  --save-recording  Keep the audio"
       exit 0
     fi
     if [[ " $* " == *" --stream "* ]]; then
@@ -302,7 +315,10 @@ case "$1" in
       if [[ -f $STUB_STATE/stream_partials ]]; then
         cat "$STUB_STATE/stream_partials"
       fi
+      # Like ostt, keep the audio once it is complete, which one TERM makes it.
+      trap : TERM
       cat >"$STUB_STATE/stream_pcm"
+      [[ " $* " == *" --save-recording"* ]] && save_recording "$STUB_STATE/stream_pcm"
       if [[ -f $STUB_STATE/stream_finalize_sleep ]]; then
         : >"$STUB_STATE/stream_finalizing"
         sleep "$(cat "$STUB_STATE/stream_finalize_sleep")" &
@@ -321,6 +337,7 @@ case "$1" in
       fi
       exit "$rc"
     fi
+    [[ " $* " == *" --save-recording "* ]] && save_recording "${!#}"
     : >"$STUB_STATE/transcribe_started"
     if [[ -f $STUB_STATE/switch_window_on_transcribe ]]; then
       cat "$STUB_STATE/switch_window_on_transcribe" >"$STUB_STATE/active_window.json"
@@ -418,16 +435,32 @@ exit 1
         self.wait_for_status("idle")
         self.assertEqual(self.read_state("paste.log"), "Hello world")
         self.assertIsNone(self.read_state("wl_copy.log"))
-        saved = self.saved_recordings()
-        self.assertEqual(len(saved), 1)
-        self.assertRegex(saved[0].name, r"^ostt-recording-\d{8}-\d{6}-\d{3}\.wav$")
-        self.assertIn(f"transcribe {saved[0]}", self.read_state("ostt_calls.log"))
-        self.assertFalse(Path(self.runtime, "ostt-dictate", "recording.wav").exists())
+        self.assertEqual(len(self.saved_recordings()), 1)
+        self.assertFalse(self.audio.exists())
+
+    @property
+    def audio(self):
+        return Path(self.runtime, "ostt-dictate", "recording.wav")
 
     def saved_recordings(self):
-        return sorted(Path(self.env["XDG_DATA_HOME"], "ostt", "recordings").glob("ostt-recording-*"))
+        """What ostt was asked to keep. The plugin itself stays out of OSTT's data."""
+        self.assertFalse(Path(self.env["XDG_DATA_HOME"], "ostt").exists())
+        return sorted(Path(self.state, "saved").glob("*"))
 
-    def test_failed_transcription_keeps_audio_for_cli_retry_after_next_dictation(self):
+    def test_older_ostt_dictates_without_the_save_option(self):
+        self.set_state("save_unsupported", "1")
+        for streaming in (False, True):
+            if streaming:
+                self._enable_streaming_model()
+                self.set_state("stream_final", json.dumps({"event": "final", "text": "Hello world"}) + "\n")
+            self.remove_state("paste.log")
+            self.assertEqual(self.run_dictate("start").returncode, 0)
+            self.assertEqual(self.run_dictate("stop").returncode, 0)
+            self.wait_for_status("idle")
+            self.assertEqual(self.read_state("paste.log"), "Hello world")
+            self.assertNotIn("--save-recording", self.read_state("ostt_calls.log"))
+
+    def test_failed_transcription_keeps_audio_until_the_next_dictation(self):
         self.set_state("transcribe_exit", "1")
         self.set_state("transcribe_err", "Provider unavailable")
         self.assertEqual(self.run_dictate("start").returncode, 0)
@@ -435,21 +468,12 @@ exit 1
         self.wait_for_status("error")
         saved = self.saved_recordings()
         self.assertEqual(len(saved), 1)
-        self.assertIn(str(saved[0]), self.read_state("notify.log"))
+        self.assertTrue(self.audio.exists())
+        self.assertIn(f"Retry with: ostt transcribe {self.audio}", self.read_state("notify.log"))
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
+        self.assertFalse(self.audio.exists())
         self.assertEqual(self.saved_recordings(), saved)
-
-    def test_archive_failure_preserves_runtime_audio_and_reports_error(self):
-        data = Path(self.env["XDG_DATA_HOME"], "ostt")
-        data.parent.mkdir(parents=True)
-        data.write_text("not a directory")
-        self.assertEqual(self.run_dictate("start").returncode, 0)
-        self.assertEqual(self.run_dictate("stop").returncode, 0)
-        self.wait_for_status("error")
-        self.assertTrue(Path(self.runtime, "ostt-dictate", "recording.wav").exists())
-        self.assertIn("Could not save dictation", self.read_state("notify.log"))
-        self.assertIsNone(self.read_state("transcribe_started"))
 
     def test_tap_guard_cancels_short_recording_quietly(self):
         self.set_state("wav_bytes", "100")
@@ -650,7 +674,7 @@ exit 1
         self.assertEqual(len(notices), 1)
         self.assertIn("you have 0.0.37", notices[0])
 
-        self.set_state("ostt_version", "0.0.38")
+        self.set_state("ostt_version", "0.0.41")
         self.assertEqual(self.run_dictate("start").returncode, 0)
         self.assertEqual(self.run_dictate("cancel").returncode, 0)
         notices = [n for n in (self.read_state("notify.log") or "").splitlines() if "OSTT needs an update" in n]
@@ -682,7 +706,7 @@ exit 1
             proc.stderr.close()
 
     def _enable_streaming_model(self):
-        self.set_state("ostt_version", "0.0.38")
+        self.set_state("ostt_version", "0.0.41")
         self.set_state("stream_supported", "1")
         self.set_state("model.txt", json.dumps({
             "model": "parakeet/nemotron-3.5-asr-streaming-0.6b",
@@ -744,10 +768,7 @@ exit 1
         self.assertEqual(self.read_state("paste.log"), "Hello world")
         saved = self.saved_recordings()
         self.assertEqual(len(saved), 1)
-        with wave.open(str(saved[0]), "rb") as audio:
-            self.assertEqual(audio.getparams()[:3], (1, 2, 16000))
-            self.assertEqual(audio.readframes(audio.getnframes()),
-                             Path(self.state, "stream_pcm").read_bytes())
+        self.assertFalse(self.audio.exists())
 
     def test_streaming_with_app_action_skips_live_typing_and_processes_final(self):
         self._enable_streaming_model()
@@ -835,6 +856,20 @@ exit 1
         status = json.loads(self.run_dictate("status", "--json").stdout)
         self.assertIn("Model does not support streaming.", status["error"])
         self.assertEqual(len(self.saved_recordings()), 1)
+
+    def test_streaming_tap_is_ignored_like_in_batch_mode(self):
+        self._enable_streaming_model()
+        self.set_state("stream_final", json.dumps({"event": "final", "text": "Thank you."}) + "\n")
+        self.assertEqual(self.run_dictate("start").returncode, 0)
+        # The microphone has delivered next to nothing.
+        levels = Path(self.runtime, "ostt-dictate", "levels")
+        self.set_state("no_levels", "1")
+        levels.write_text("lavfi.astats.Overall.RMS_level=-20\n")
+        self.assertEqual(self.run_dictate("stop").returncode, 0)
+        self.assertEqual(self.run_dictate("status").stdout.strip(), "idle")
+        self.assertEqual(self.saved_recordings(), [])
+        self.assertIsNone(self.read_state("paste.log"))
+        self.assertIsNone(self.read_state("notify.log"))
 
     def test_streaming_short_tap_empty_stdin_is_ignored_quietly(self):
         self._enable_streaming_model()

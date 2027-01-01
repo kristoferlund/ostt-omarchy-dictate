@@ -4,10 +4,11 @@
 
 # The oldest OSTT dictation fully works with: 0.0.36 adds `ostt paste` and
 # `ostt model current`, which dictation and the setup rely on, 0.0.37
-# `ostt process -`, so processing gets exactly the dictated text, and 0.0.38
-# streaming transcription (`ostt transcribe - --stream`).
+# `ostt process -`, so processing gets exactly the dictated text, 0.0.38
+# streaming transcription (`ostt transcribe - --stream`), and 0.0.41
+# `ostt transcribe --save-recording`, which keeps the audio for `ostt retry`.
 # shellcheck disable=SC2034 # Used by the scripts that source this file.
-ostt_min_version=0.0.38
+ostt_min_version=0.0.41
 
 # Prints the installed OSTT's version without the build suffix, e.g. 0.0.35
 # for 0.0.35-vulkan, or fails if there is no OSTT or no version.

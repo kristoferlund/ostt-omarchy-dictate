@@ -28,7 +28,7 @@ already use, reads the window and writes the reply.
 ## Requirements
 
 - Omarchy 4.5 or later
-- OSTT 0.0.38 or later; the setup installs or updates OSTT if needed
+- OSTT 0.0.41 or later; the setup installs or updates OSTT if needed
 - For context-aware dictation, an agent CLI you are signed in to that reads the prompt from stdin, so other users on the computer cannot see your words: Claude Code, Codex, OpenCode, Gemini CLI and others, but not GitHub Copilot. `ostt agent list` shows them
 
 ## Install
@@ -169,11 +169,11 @@ the notification works.
 
 ## Retry and replay
 
-Dictations, including streaming dictations, are saved as lossless WAV audio in
-OSTT's recording archive: `${XDG_DATA_HOME:-~/.local/share}/ostt/recordings`.
-The plugin and CLI share the ten most recent recordings, with owner-only
-permissions. Use `ostt retry` or `ostt replay` for the latest recording, or
-append an index such as `ostt retry 2` for an earlier one.
+OSTT keeps the audio of your dictations, streaming or not, with its own
+recordings (`ostt transcribe --save-recording`, OSTT 0.0.41 or later). The ten
+most recent recordings are kept, readable only by you. Use `ostt retry` or
+`ostt replay` for the latest recording, or append an index such as
+`ostt retry 2` for an earlier one.
 
 Audio is kept even if transcription fails. Cancelling while recording discards
 that recording; cancelling transcription after stopping keeps it for retry.
