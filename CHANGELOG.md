@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The recording of a failed dictation is kept for a week in `~/.local/state/ostt-dictate/failed`, not only until the next dictation.
 - `dictate.toml` moved from OSTT's folder to `~/.config/ostt-dictate/dictate.toml`. Yours is moved for you.
 - The setup adds its processing actions with `ostt process add` instead of editing `ostt.toml` itself. This needs OSTT 0.0.41.
+- When no words come back, a notification says so and the recording is kept, instead of nothing happening.
 - If the model turns out not to stream, your words are transcribed when you stop, instead of dictation failing.
 
 ### Fixed

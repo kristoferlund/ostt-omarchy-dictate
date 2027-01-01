@@ -497,6 +497,32 @@ exit 1
         self.assertEqual(self.failed_recordings, [newest])
         self.assertFalse(screenshot.exists())
 
+    def test_a_dictation_without_words_says_so_and_is_kept(self):
+        self.set_state("transcribe_out", "")
+        self.set_state("stream_final", json.dumps({"event": "final", "text": ""}) + "\n")
+        for count, streaming in enumerate((False, True), 1):
+            if streaming:
+                self._enable_streaming_model()
+            self.remove_state("notify.log")
+            self.assertEqual(self.run_dictate("start").returncode, 0)
+            self.assertEqual(self.run_dictate("stop").returncode, 0)
+            self.wait_for_status("error")
+            notice = self.read_state("notify.log")
+            self.assertIn("No words were returned.", notice)
+            self.assertEqual(len(self.failed_recordings), count)
+            self.assertIn(str(self.failed_recordings[0].parent), notice)
+            self.assertIsNone(self.read_state("paste.log"))
+
+    def test_settings_in_a_linked_folder_stay_there(self):
+        folder = Path(self.config_home, "ostt")
+        dotfiles = Path(self.root, "dotfiles")
+        folder.rename(dotfiles)
+        folder.symlink_to(dotfiles)
+        Path(dotfiles, "dictate.toml").write_text("pause_media = false\n", encoding="utf-8")
+        self.assertEqual(self.run_dictate("pause-media", "on").returncode, 0)
+        self.assertTrue(Path(self.dictate_toml).is_symlink())
+        self.assertEqual(Path(dotfiles, "dictate.toml").read_text(encoding="utf-8"), "pause_media = true\n")
+
     def test_settings_move_out_of_ostts_folder_once(self):
         old = Path(self.config_home, "ostt", "dictate.toml")
         new = Path(self.dictate_toml)
@@ -907,7 +933,8 @@ exit 1
         self._enable_streaming_model()
         self.set_state("stream_fail_fast", "1")
         self.set_state("transcribe_exit", "1")
-        self.set_state("transcribe_err", json.dumps({
+        # A driver may have written to stderr as well.
+        self.set_state("transcribe_err", "ggml_vulkan: Found 1 device\n" + json.dumps({
             "error": {"kind": "streaming_not_supported", "message": "No streaming.", "causes": []}
         }) + "\n")
         self.assertEqual(self.run_dictate("start").returncode, 0)

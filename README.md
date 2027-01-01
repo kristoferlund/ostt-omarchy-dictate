@@ -100,8 +100,9 @@ If streaming fails while you speak, the recording stops and a notification says
 so.
 
 A failed transcription keeps the recording in
-`~/.local/state/ostt-dictate/failed` for a week, readable only by you, and the
-notification tells you how to retry it. A screenshot that goes with it is kept
+`~/.local/state/ostt-dictate/failed`, readable only by you, and the
+notification tells you how to retry it. So does one in which no words were
+heard. Recordings older than a week are deleted at the next dictation. A screenshot that goes with it is kept
 only until the next dictation, and never on disk. If only the processing action fails, OSTT pastes your words as
 heard and the notification says why.
 

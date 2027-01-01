@@ -608,7 +608,7 @@ transcribe_legacy() {
     *)
       error=$(ostt_error "$error" "Transcription failed.")
       printf '%s\n' "$error" >"$error_file"
-      notify_failed "$error" "$action"
+      notify_failed "$error" "$action" -c
       return 1
       ;;
   esac
@@ -643,14 +643,22 @@ keep_failed() {
   fi
 }
 
-# Notifies of a failed transcription ($1) of app action $2. The command works
-# whether or not ostt got to save the recording.
+# Notifies of a failed transcription ($1) of app action $2, with a command that
+# retries it with the options after those. It works whether or not ostt got to
+# save the recording.
 notify_failed() {
   keep_failed
-  local retry_args=("$audio")
+  local retry_args=("$audio" "${@:3}")
   [[ $2 ]] && retry_args+=("--process=$2")
   [[ $2 && -f $context ]] && retry_args+=("--attach=$context")
   notify "Dictation failed" "$(first_line "$1")"$'\n'"Retry with: ostt transcribe ${retry_args[*]}"
+}
+
+# Says that ostt heard nothing in a dictation with app action $1, and keeps it.
+no_words() {
+  local error="No words were returned. Check the microphone or choose another model."
+  printf '%s\n' "$error" >"$error_file"
+  notify_failed "$error" "$1"
 }
 
 # The background half of stop: transcribe, optionally process, then paste if
@@ -680,12 +688,12 @@ transcribe() {
     notify_failed "$error" "$action"
     return 1
   fi
-  rm -f "$audio" "$error_file"
   raw_text=$(<"$raw_file")
   if [[ -z $raw_text ]]; then
-    rm -f "$context"
-    return 0
+    no_words "$action"
+    return 1
   fi
+  rm -f "$audio" "$error_file"
 
   text=$raw_text
   local proc_note=""
@@ -750,7 +758,7 @@ stream_transcribe() {
     rc=$?
     # The model turned out not to stream. Take the audio from the pipe, or
     # ffmpeg stops, and the recording with it.
-    if (( rc != 0 )) && jq -e '.error.kind == "streaming_not_supported"' "$err_file" >/dev/null 2>&1; then
+    if (( rc != 0 )) && jq -Rse '[split("\n")[] | fromjson? | objects | .error | objects | .kind] | index("streaming_not_supported")' "$err_file" >/dev/null 2>&1; then
       : >"$stream_refused"
       cat >/dev/null
     fi
@@ -804,12 +812,12 @@ stream_transcribe() {
     local worker_err="Could not process streaming transcription output."
     printf '%s\n' "$worker_err" >"$error_file"
     if [[ -f $stream_ready ]]; then
-      notify "Dictation failed" "$worker_err"
+      notify_failed "$worker_err" "$action"
+    else
+      rm -f "$context"
     fi
-    rm -f "$context"
     return 1
   fi
-  rm -f "$audio" "$error_file"
 
   local outcome="" final_text="" deliver=""
   outcome=$(jq -r '.outcome // "done"' "$stream_result" 2>/dev/null) || outcome="done"
@@ -817,9 +825,10 @@ stream_transcribe() {
   deliver=$(jq -r '.deliver_text // ""' "$stream_result" 2>/dev/null) || deliver=""
 
   if [[ -z $final_text ]]; then
-    rm -f "$context"
-    return 0
+    no_words "$action"
+    return 1
   fi
+  rm -f "$audio" "$error_file"
 
   if [[ $action ]]; then
     printf '%s\n' processing >"$phase_file"

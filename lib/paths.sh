@@ -14,7 +14,10 @@ move_plugin_config() {
   local old="${plugin_config_dir%/*}/ostt/dictate.toml"
   [[ -e $old && ! -e $plugin_config && ! -L $plugin_config ]] || return 0
   mkdir -p "$plugin_config_dir" 2>/dev/null || true
-  if [[ -L $old ]]; then
+  if [[ -L ${old%/*} ]]; then
+    # The folder is the user's own, such as dotfiles: leave the file there.
+    ln -s "$(realpath "$old")" "$plugin_config" 2>/dev/null || true
+  elif [[ -L $old ]]; then
     # A link may be relative to the folder it is in.
     if ln -s "$(realpath "$old")" "$plugin_config" 2>/dev/null; then
       rm -f "$old"
