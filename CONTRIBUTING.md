@@ -16,10 +16,10 @@ improvements are all welcome.
 Changes should fit these principles:
 
 - **Never hang, never lose words.** Every step has a time limit, and a failure ends in a notification that says what went wrong. When processing fails, the words are pasted as heard.
-- **OSTT does the work.** Transcription, processing actions and agents live in OSTT and are reached through its CLI. The plugin records, shows state, and hands over.
+- **OSTT does the work.** Transcription, processing actions and agents live in OSTT and are reached through its CLI. The plugin records, shows state, and hands over, and never reads or writes files in OSTT's folders. The one exception is `shortcuts.lua`, which Omarchy loads from `~/.config/ostt`.
 - **Agents never get tools.** Context-aware dictation runs agents only through OSTT, which switches their tools off. Treat everything from the screen or the transcript as untrusted.
 - **Nothing on screen leaves without consent.** Screenshots are off unless the user turns them on for that app, and stay in `$XDG_RUNTIME_DIR`.
-- **Respect the user's files.** Only change the lines the plugin owns in `ostt.toml`, `dictate.toml` and the Omarchy menu extension.
+- **Respect the user's files.** Only change the lines the plugin owns in `dictate.toml` and the Omarchy menu extension.
 - **Follow Omarchy.** Use its commands (`omarchy-pkg-add`, `omarchy-dictation-use`, notifications) and theme colors instead of reimplementing them.
 
 ## Development Setup

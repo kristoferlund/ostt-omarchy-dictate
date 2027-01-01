@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- OSTT now keeps the audio of your dictations itself (`ostt transcribe --save-recording`), so the plugin no longer writes to OSTT's recordings. This needs OSTT 0.0.41. With an older OSTT, dictation works, but `ostt retry` and `ostt replay` do not find new dictations.
+- When a streaming dictation fails, the notification now tells you how to retry it, as it does for other dictations.
+- The recording of a failed dictation is kept for a week in `~/.local/state/ostt-dictate/failed`, not only until the next dictation.
+- `dictate.toml` moved from OSTT's folder to `~/.config/ostt-dictate/dictate.toml`. Yours is moved for you.
+- The setup adds its processing actions with `ostt process add` instead of editing `ostt.toml` itself. This needs OSTT 0.0.41.
+- When no words come back, a notification says so and the recording is kept, instead of nothing happening.
+- If the model turns out not to stream, your words are transcribed when you stop, instead of dictation failing.
+
+### Fixed
+
+- Cancelling a streaming dictation while recording no longer leaves its text in `ostt history`.
+- The retry command in a notification no longer picks up the recording or screenshot of a later dictation.
+- An accidental tap of the dictation key is now also ignored with a streaming model.
+
 ## [0.3.3] - 2026-12-09
 
 ### Fixed

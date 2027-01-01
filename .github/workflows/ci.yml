@@ -43,7 +43,7 @@ jobs:
                   text = f.read()
               rendered = text.replace("@TOOL@", "claude").replace("@MODEL@", "sonnet").replace("@BINARY@", "/usr/bin/claude")
               parsed = tomllib.loads(rendered)
-              assert "process" in parsed and "actions" in parsed["process"], f"Missing [process.actions.*] in {path}"
+              assert {"name", "type", "inputs"} <= parsed.keys(), f"Not what `ostt process add` reads: {path}"
           '
 
       - name: Check shell and Lua scripts

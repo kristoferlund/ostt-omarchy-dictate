@@ -37,6 +37,7 @@ for script in "$repo"/bin/*; do
   ln -sfn "$script" "$target"
 done
 
+# Omarchy loads it from the folder named after the backend, which is OSTT's.
 # Copy shortcuts.lua rather than symlinking it, so editing it in place never
 # dirties the plugin checkout. Replace any legacy symlink from an older install.
 if [[ -L $shortcuts && $(readlink "$shortcuts") == "$repo/shortcuts.lua" ]]; then
